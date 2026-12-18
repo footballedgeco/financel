@@ -1,6 +1,6 @@
 // Garde l'app en cache pour qu'elle marche hors ligne.
 // Ne touche jamais aux données (elles sont dans IndexedDB, pas dans ce cache).
-const VERSION = 'financel-0.1.0';
+const VERSION = 'financel-0.1.1';
 const FILES = ['./', 'index.html', 'app.js', 'vault.js', 'parse.js', 'words.js', 'manifest.webmanifest', 'guide.html', 'guide.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

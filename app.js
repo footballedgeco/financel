@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 import { parseFile, newEntries, parseAmount, findNear } from './parse.js';
 
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.1.1';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
