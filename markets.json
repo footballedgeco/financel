@@ -1,6 +1,25 @@
 {
-  "updated": "2026-12-18T23:36:14.021Z",
+  "updated": "2026-12-18T23:38:16.962Z",
   "livretA": 1.7,
   "inflation": 0.7,
-  "indices": []
+  "indices": [
+    {
+      "id": "world",
+      "name": "Bourses mondiales (MSCI World)",
+      "week": 1.8,
+      "asOf": "2026-12-18"
+    },
+    {
+      "id": "cac",
+      "name": "CAC 40 (Paris)",
+      "week": -2.3,
+      "asOf": "2026-12-17"
+    },
+    {
+      "id": "sp500",
+      "name": "S&P 500 (États-Unis)",
+      "week": 3.3,
+      "asOf": "2026-12-18"
+    }
+  ]
 }
