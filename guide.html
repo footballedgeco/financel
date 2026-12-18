@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/rose-180.png">
 <link rel="icon" href="icons/rose-192.png">
-<title>FinanceL · guide de test</title>
+<title>FinanceL · installer tes raccourcis</title>
 <style>
 :root{
   --bg:#FFF4F7; --card:#FFFFFF; --ink:#2E1A24; --muted:#6F5563; --line:#F6D5E1;
@@ -82,16 +82,16 @@ ol.steps li{padding-left:4px}
 <body>
 <main>
   <header>
-    <h1>Guide de test</h1>
-    <a class="tag" href="./" style="text-decoration:none">Ouvrir l’app</a>
+    <h1>Pas-à-pas</h1>
+    <a class="tag" href="./" style="text-decoration:none">‹ Revenir à l’app</a>
   </header>
 
   <section class="card">
-    <h2>Ce qu’on vérifie</h2>
-    <p>1. Un paiement Apple Pay arrive dans l’app avec seulement sa date et son montant, sans doublon.</p>
-    <p>2. Face ID ouvre l’app et chiffre les données.</p>
-    <p>3. Les données restent sur l’iPhone pendant plusieurs semaines.</p>
-    <p class="muted">Aucune donnée ne quitte l’iPhone. L’app ne contient aucun outil de statistiques.</p>
+    <h2>Ce que tu vas installer</h2>
+    <p>1. FinanceL sur ton écran d’accueil, verrouillée par Face ID.</p>
+    <p>2. Une automatisation qui note la date et le montant de chaque paiement Apple Pay en magasin.</p>
+    <p>3. « FinanceL éclair » sur le bouton Action, pour tes achats en ligne.</p>
+    <p class="muted">Les raccourcis écrivent seulement des dates et des montants dans un fichier sur ton iPhone. Rien n’est envoyé nulle part.</p>
   </section>
 
   <section class="card">
@@ -151,30 +151,14 @@ ol.steps li{padding-left:4px}
   </section>
 
   <section class="card">
-    <h2>Étape 4 · Tester les paiements</h2>
+    <h2>Étape 4 · Chaque jour ou chaque semaine</h2>
     <ol class="steps">
-      <li>Fais un petit achat avec Apple Pay <span class="k">en magasin</span>.</li>
-      <li>Fais un achat Apple Pay <span class="k">en ligne</span>, puis appuie sur le bouton Action et tape son montant.</li>
-      <li>Si tu peux, un <span class="k">remboursement</span> sur ta carte.</li>
-      <li>Ouvre FinanceL, touche <span class="k">Récupérer mes paiements Apple Pay</span> et choisis <span class="k">paiements.txt</span>. Les paiements apparaissent.</li>
-      <li>Fais un autre paiement, puis recommence : seul le nouveau doit s’ajouter.</li>
+      <li>Ouvre FinanceL, touche <span class="k">Récupérer mes paiements Apple Pay</span> et choisis <span class="k">paiements.txt</span>. Seuls les nouveaux paiements entrent.</li>
+      <li>Classe chaque paiement d’un toucher. <span class="k">Autre</span> te laisse écrire ce que c’était.</li>
+      <li>Ajoute à la main ton salaire, les virements reçus, et ce qui n’est pas passé par Apple Pay (prélèvements, virements, espèces).</li>
+      <li>Chaque semaine : le <span class="k">point de la semaine</span> (compare avec l’app de tes banques) et une <span class="k">sauvegarde</span> rangée dans Fichiers.</li>
     </ol>
-  </section>
-
-  <section class="card">
-    <h2>Étape 5 · Tester Face ID et la durée</h2>
-    <ol class="steps">
-      <li>Touche <span class="k">Verrouiller</span>, puis <span class="k">Déverrouiller avec Face ID</span>.</li>
-      <li>Quitte l’app plus d’une minute : elle doit se verrouiller seule.</li>
-      <li>Touche <span class="k">Demander le stockage persistant</span> si le bouton est là.</li>
-      <li>Touche <span class="k">Sauvegarder maintenant</span> et range le fichier dans Fichiers.</li>
-      <li>Rouvre l’app tous les 2 ou 3 jours pendant 3 semaines, même sans rien faire. « Données gardées depuis N jours » doit grimper.</li>
-    </ol>
-  </section>
-
-  <section class="card">
-    <h2>Étape 6 · Envoyer le bilan</h2>
-    <p>Dans l’app, touche <span class="k">Copier le bilan</span> et colle-le dans ton message. Il ne contient ni montant ni date.</p>
+    <p class="muted">Ne supprime jamais FinanceL de l’écran d’accueil sans sauvegarde : iOS effacerait ses données avec elle.</p>
   </section>
 </main>
 <script src="guide.js"></script>

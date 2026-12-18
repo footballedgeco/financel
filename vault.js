@@ -10,7 +10,7 @@ import { WORDS } from './words.js';
 
 const DB_NAME = 'financel';
 const DB_VERSION = 1;
-export const DATA_FORMAT = 1;
+export const DATA_FORMAT = 2; // 1 : prototype (opérations seules) · 2 : version finale (opérations + état)
 const PBKDF2_ITER = 600000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -212,14 +212,23 @@ export async function readCanary() {
   try { return JSON.parse(dec.decode(await open(DEK, c))); } catch { return { broken: true }; }
 }
 
+export async function deleteOps(ids) {
+  await tx('ops', 'readwrite', (s) => { for (const id of ids) s.delete(id); });
+}
+export async function clearOps() {
+  await tx('ops', 'readwrite', (s) => { s.clear(); });
+}
+
 // ---------- sauvegarde ----------
-/** Fichier chiffré avec la clé du code de secours (déjà enveloppée dans le coffre). */
+/** Contenu chiffré avec la clé de données ; la clé est jointe, enveloppée par le code de secours.
+ *  Le fichier est donc illisible sans les 6 mots. */
 export async function makeBackup() {
   const v = await getMeta('vault');
   const { ops } = await allOps();
-  const payload = await seal(DEK, enc.encode(JSON.stringify({ ops, canary: await readCanary() })));
+  const state = await getSecret('state');
+  const payload = await seal(DEK, enc.encode(JSON.stringify({ format: state ? DATA_FORMAT : 1, ops, state, canary: await readCanary() })));
   return {
-    app: 'FinanceL', kind: 'backup', format: DATA_FORMAT, createdAt: new Date().toISOString(),
+    app: 'FinanceL', kind: 'backup', format: state ? DATA_FORMAT : 1, createdAt: new Date().toISOString(),
     wrapCode: v.wrapCode, payload,
   };
 }
@@ -232,6 +241,27 @@ export async function openBackup(file, code) {
   const data = JSON.parse(dec.decode(await open(key, file.payload)));
   return { dek, data };
 }
+/** Relit une sauvegarde faite sur cet iPhone (même clé de données), sans le code. */
+export async function openOwnBackup(file) {
+  return JSON.parse(dec.decode(await open(DEK, file.payload)));
+}
+
+/** Nouveau code de secours : la même clé de données, enveloppée par 6 nouveaux mots. */
+export async function rewrapCode(words) {
+  const v = await getMeta('vault');
+  const codeSalt = rnd(16);
+  v.wrapCode = { salt: b64(codeSalt), iter: PBKDF2_ITER, ...(await seal(await kekFromCode(words.join(' '), codeSalt), dekRaw)) };
+  await setMeta('vault', v);
+}
+/** Nouvelle clé Face ID (si la première n'a pas marché). */
+export async function rewrapPasskey({ credId, prfSalt, prf }) {
+  if (!prf) throw new Error('PRF_NO_RESULT');
+  const v = await getMeta('vault');
+  const kdfSalt = rnd(16);
+  v.credId = b64(credId); v.prfSalt = b64(prfSalt); v.hkdfSalt = b64(kdfSalt);
+  v.wrapPrf = await seal(await kekFromPrf(prf, kdfSalt), dekRaw);
+  await setMeta('vault', v);
+}
 
 // ---------- réglages chiffrés ----------
 export async function setSecret(k, v) {
@@ -242,3 +272,7 @@ export async function getSecret(k) {
   if (!box) return null;
   try { return JSON.parse(dec.decode(await open(DEK, box))); } catch { return null; }
 }
+
+// ---------- état de l'app (catégories, budget, épargne…) : un seul document chiffré ----------
+export const getState = () => getSecret('state');
+export const setState = (st) => setSecret('state', st);
