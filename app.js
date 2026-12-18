@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 import { parseFile, newEntries, parseAmount, findNear } from './parse.js';
 
-const APP_VERSION = '0.1.2';
+const APP_VERSION = '0.1.3';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -216,11 +216,20 @@ $('import-file').onchange = async (ev) => {
   try { await importText(await f.text(), 'fichier'); } catch (e) { msg('import-msg', 'Lecture impossible : ' + (e.message || e), 'bad'); }
   ev.target.value = '';
 };
-$('import-text-go').onclick = async () => {
-  const t = $('import-text').value;
-  if (!t.trim()) return;
-  await importText(t, 'collé');
-  $('import-text').value = '';
+$('import-clip').onclick = async () => {
+  msg('import-msg', '');
+  let text = '';
+  try {
+    text = await navigator.clipboard.readText(); // iOS affiche une bulle « Coller » : un toucher
+  } catch (e) {
+    return msg('import-msg', 'Touche « Coller » quand l’iPhone le propose. Sinon, ouvre « Ça ne marche pas ? » ci-dessous.', 'warn');
+  }
+  const { entries } = parseFile(text || '');
+  if (!entries.length) {
+    return msg('import-msg', 'Aucun paiement trouvé. Ton raccourci n’a peut-être pas encore tourné depuis ta dernière copie. Ouvre « Ça ne marche pas ? » ci-dessous.', 'warn');
+  }
+  await importText(text, 'presse-papiers');
+  navigator.clipboard.writeText('').catch(() => {}); // on vide le presse-papiers si iOS le permet
 };
 
 // ---------- ajout manuel ----------
