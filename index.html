@@ -143,16 +143,10 @@ pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,mo
 
     <section class="card">
       <h2>Mes paiements Apple Pay</h2>
-      <p class="muted">Ton raccourci note chaque paiement (date et montant). Un toucher pour les faire entrer ici.</p>
-      <button id="import-clip">Récupérer mes paiements Apple Pay</button>
-      <details>
-        <summary>Ça ne marche pas ?</summary>
-        <div style="display:flex;flex-direction:column;gap:10px">
-          <p class="muted">Choisis le carnet du raccourci : Fichiers › Sur mon iPhone › FinanceL › <code>paiements.txt</code>. Ce n’est pas un relevé de banque, juste la liste des dates et montants notés par ton raccourci.</p>
-          <label class="btn secondary" for="import-file">Ouvrir le carnet du raccourci</label>
-          <input type="file" id="import-file" accept=".txt,text/plain" class="visually-hidden">
-        </div>
-      </details>
+      <p class="muted">Ton raccourci note chaque paiement (date et montant) dans son carnet. Touche le bouton, puis choisis <code>paiements.txt</code> : les nouveaux paiements entrent, ceux déjà reçus sont ignorés.</p>
+      <label class="btn" for="import-file">Récupérer mes paiements Apple Pay</label>
+      <input type="file" id="import-file" accept=".txt,text/plain" class="visually-hidden">
+      <p class="muted">Le carnet est dans Fichiers › Sur mon iPhone › FinanceL. Ce n’est pas un relevé de banque, juste les dates et montants notés par ton raccourci.</p>
       <div class="msg" id="import-msg" hidden></div>
     </section>
 

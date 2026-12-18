@@ -129,10 +129,9 @@ ol.steps li{padding-left:4px}
       <li>Touche la variable <span class="k">Date actuelle</span> : format de date <span class="k">Court</span>, format de l’heure <span class="k">Aucun</span>.</li>
       <li>Le champ doit ressembler à : <code>Date actuelle;Montant</code>.</li>
       <li>Ajoute l’action <span class="k">Ajouter au fichier texte</span>. Texte : la variable <span class="k">Texte</span>. Fichier : choisis <span class="k">Sur mon iPhone › FinanceL › paiements.txt</span>. Active <span class="k">Créer une nouvelle ligne</span> si l’option est là.</li>
-      <li>Ajoute l’action <span class="k">Copier dans le presse-papiers</span> (elle prend le fichier de l’action d’avant). Touche la flèche de l’action et active <span class="k">Local uniquement</span> : rien ne part vers ton Mac ou ton iPad.</li>
       <li>Touche <span class="k">OK</span>.</li>
     </ol>
-    <p class="muted">Pourquoi un fichier ? C’est le carnet du raccourci : il garde tous les paiements, même si le presse-papiers est écrasé entre-temps. Ce n’est pas un relevé de banque.</p>
+    <p class="muted">Le fichier est le carnet du raccourci : il garde tous les paiements. Ce n’est pas un relevé de banque.</p>
     <p class="muted">Le nom exact des actions change un peu selon la version d’iOS. Si une étape ne ressemble pas à ce qui est écrit, fais une capture d’écran et envoie-la.</p>
   </section>
 
@@ -144,7 +143,6 @@ ol.steps li{padding-left:4px}
       <li>Ajoute l’action <span class="k">Demander une entrée</span>. Type : <span class="k">Nombre</span>. Question : <span class="k">Montant payé ?</span> Touche la flèche de l’action : active <span class="k">Autoriser les décimales</span>.</li>
       <li>Ajoute l’action <span class="k">Texte</span> et compose : <code>Date actuelle;Entrée demandée;eclair</code> (insère les deux variables, tape les deux <span class="k">;</span> et le mot <span class="k">eclair</span>).</li>
       <li>Ajoute <span class="k">Ajouter au fichier texte</span> (« Ajouter à la suite ») : Texte → <span class="k">FinanceL</span>, chemin <span class="k">paiements.txt</span>, <span class="k">Créer une nouvelle ligne</span> activé. Exactement comme l’automatisation.</li>
-      <li>Ajoute <span class="k">Copier dans le presse-papiers</span>, avec <span class="k">Local uniquement</span>.</li>
       <li>Facultatif : <span class="k">Afficher la notification</span> « Noté ».</li>
       <li>Réglages › <span class="k">Bouton Action</span> : fais glisser jusqu’à <span class="k">Raccourci</span>, choisis <span class="k">FinanceL éclair</span>.</li>
     </ol>
@@ -158,9 +156,8 @@ ol.steps li{padding-left:4px}
       <li>Fais un petit achat avec Apple Pay <span class="k">en magasin</span>.</li>
       <li>Fais un achat Apple Pay <span class="k">en ligne</span>, puis appuie sur le bouton Action et tape son montant.</li>
       <li>Si tu peux, un <span class="k">remboursement</span> sur ta carte.</li>
-      <li>Ouvre FinanceL et touche <span class="k">Récupérer mes paiements Apple Pay</span>, puis <span class="k">Coller</span> quand l’iPhone le propose. Les paiements apparaissent.</li>
+      <li>Ouvre FinanceL, touche <span class="k">Récupérer mes paiements Apple Pay</span> et choisis <span class="k">paiements.txt</span>. Les paiements apparaissent.</li>
       <li>Fais un autre paiement, puis recommence : seul le nouveau doit s’ajouter.</li>
-      <li>Si rien n’arrive, ouvre <span class="k">Ça ne marche pas ?</span> dans l’app et choisis le carnet <span class="k">paiements.txt</span> : on saura si c’est le presse-papiers ou le raccourci qui bloque.</li>
     </ol>
   </section>
 
