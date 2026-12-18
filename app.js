@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 import { parseFile, newEntries, parseAmount, findNear } from './parse.js';
 
-const APP_VERSION = '0.1.3';
+const APP_VERSION = '0.2.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -170,8 +170,10 @@ async function reloadOps() {
   if (broken) await bumpStats({ brokenRecords: broken });
   renderOps();
 }
-const ORIGIN = { raccourci: 'Raccourci', manuel: 'À la main' };
+const ORIGIN = { raccourci: 'En magasin', eclair: 'Ajout éclair', manuel: 'À la main' };
+const visible = () => OPS.filter((o) => !o.ignored);
 function renderOps() {
+  const OPS = visible();
   $('ops-count').textContent = OPS.length === 0 ? 'Aucun' : `${OPS.length} paiement${OPS.length > 1 ? 's' : ''}`;
   const list = showAll ? OPS : OPS.slice(0, 15);
   $('ops-list').replaceChildren(...list.map((o) => {
@@ -191,10 +193,22 @@ $('ops-more').onclick = () => { showAll = true; renderOps(); };
 // ---------- récupération des paiements ----------
 async function importText(text, source) {
   const { entries, rejected, shapes } = parseFile(text);
-  const known = OPS.filter((o) => o.origin === 'raccourci');
+  const known = OPS.filter((o) => o.origin === 'raccourci' || o.origin === 'eclair');
   const fresh = newEntries(entries, known);
   const now = new Date().toISOString();
-  await V.putOps(fresh.map((e) => ({ date: e.date, cents: e.cents, sens: 'out', origin: 'raccourci', createdAt: now })));
+  const toSave = [];
+  for (const e of fresh) {
+    const op = { date: e.date, cents: e.cents, sens: 'out', origin: e.origin, createdAt: now };
+    // Un ajout éclair peut doubler un paiement déjà noté : on demande.
+    if (e.origin === 'eclair') {
+      const near = findNear(visible().concat(toSave.filter((x) => !x.ignored)).filter((o) => (o.sens || 'out') === 'out'), e.date, e.cents);
+      if (near && !confirm(`Ajout éclair de ${euro(e.cents)} le ${frDate(e.date)} : un paiement du même montant existe déjà le ${frDate(near.date)}. C’est un autre paiement ?`)) {
+        op.ignored = true; // gardé caché pour ne pas reposer la question
+      }
+    }
+    toSave.push(op);
+  }
+  await V.putOps(toSave);
   const info = {
     at: now, source, lines: entries.length + rejected.length, valid: entries.length,
     added: fresh.length, known: entries.length - fresh.length, rejected: rejected.length,
@@ -206,7 +220,9 @@ async function importText(text, source) {
   await bumpStats({ imports });
   await reloadOps();
   await renderDiag();
-  let t = `${info.lines} ligne${info.lines > 1 ? 's' : ''} lue${info.lines > 1 ? 's' : ''}. ${fresh.length} nouveau${fresh.length > 1 ? 'x' : ''} paiement${fresh.length > 1 ? 's' : ''}, ${info.known} déjà reçu${info.known > 1 ? 's' : ''}.`;
+  const added = toSave.filter((o) => !o.ignored).length;
+  let t = `${info.lines} ligne${info.lines > 1 ? 's' : ''} lue${info.lines > 1 ? 's' : ''}. ${added} nouveau${added > 1 ? 'x' : ''} paiement${added > 1 ? 's' : ''}, ${info.known} déjà reçu${info.known > 1 ? 's' : ''}.`;
+  if (toSave.length > added) t += ` ${toSave.length - added} doublon${toSave.length - added > 1 ? 's' : ''} écarté${toSave.length - added > 1 ? 's' : ''}.`;
   if (rejected.length) t += ` ${rejected.length} ligne${rejected.length > 1 ? 's' : ''} non comprise${rejected.length > 1 ? 's' : ''} : ${rejected.slice(0, 3).join(' | ')}`;
   msg('import-msg', t, rejected.length ? 'warn' : 'ok');
 }
@@ -238,7 +254,7 @@ $('man-go').onclick = async () => {
   const date = $('man-date').value;
   const sens = $('man-sens').value;
   if (!cents || cents <= 0 || !date) return msg('man-msg', 'Indique un montant et une date.', 'warn');
-  const near = findNear(OPS.filter((o) => (o.sens || 'out') === sens), date, cents);
+  const near = findNear(visible().filter((o) => (o.sens || 'out') === sens), date, cents);
   if (near && !confirm(`Déjà enregistré le ${frDate(near.date)} (${euro(cents)}). C’est un autre ${sens === 'in' ? 'versement' : 'paiement'} ?`)) {
     return msg('man-msg', 'Rien ajouté : c’était le même.', '');
   }
@@ -342,7 +358,7 @@ $('diag-copy').onclick = async () => {
     `Stockage persistant : ${persisted === null ? 'inconnu' : persisted ? 'oui' : 'non'} · données gardées depuis ${v ? daysSince(v.createdAt) : 0} j · témoin : ${canary && !canary.broken ? 'OK' : 'KO'} · ouvertures : ${s.opens || 0}`,
     `Récupérations : ${s.imports || 0}` + (li ? ` · dernière : ${li.lines} lignes, ${li.added} nouvelles, ${li.known} déjà connues, ${li.rejected} refusées, ${li.negatives} négatives (${li.source})` : ''),
     li ? `Formats de ligne vus : ${li.shapes.join('  |  ')}` : 'Formats de ligne vus : aucun',
-    `Paiements en mémoire : ${OPS.length} (raccourci : ${OPS.filter((o) => o.origin === 'raccourci').length}, à la main : ${OPS.filter((o) => o.origin === 'manuel').length})`,
+    `Paiements : ${visible().length} (magasin : ${visible().filter((o) => o.origin === 'raccourci').length}, éclair : ${visible().filter((o) => o.origin === 'eclair').length}, à la main : ${visible().filter((o) => o.origin === 'manuel').length}, doublons écartés : ${OPS.filter((o) => o.ignored).length})`,
     s.brokenRecords ? `Enregistrements illisibles : ${s.brokenRecords}` : '',
   ].filter(Boolean).join('\n');
   try {

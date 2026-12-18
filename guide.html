@@ -137,10 +137,26 @@ ol.steps li{padding-left:4px}
   </section>
 
   <section class="card">
+    <h2>Étape 3 bis · Ajout éclair (achats en ligne)</h2>
+    <p>Les achats Apple Pay en ligne (double-clic) ne déclenchent pas l’automatisation. Pour eux : bouton Action, tu tapes le montant, c’est noté. Pas besoin d’ouvrir FinanceL ni Face ID.</p>
+    <ol class="steps">
+      <li>Dans <span class="k">Raccourcis</span>, onglet <span class="k">Raccourcis</span>, touche <span class="k">+</span>. Nomme-le <span class="k">FinanceL éclair</span>.</li>
+      <li>Ajoute l’action <span class="k">Demander une entrée</span>. Type : <span class="k">Nombre</span>. Question : <span class="k">Montant payé ?</span> Touche la flèche de l’action : active <span class="k">Autoriser les décimales</span>.</li>
+      <li>Ajoute l’action <span class="k">Texte</span> et compose : <code>Date actuelle;Entrée demandée;eclair</code> (insère les deux variables, tape les deux <span class="k">;</span> et le mot <span class="k">eclair</span>).</li>
+      <li>Ajoute <span class="k">Ajouter au fichier texte</span> (« Ajouter à la suite ») : Texte → <span class="k">FinanceL</span>, chemin <span class="k">paiements.txt</span>, <span class="k">Créer une nouvelle ligne</span> activé. Exactement comme l’automatisation.</li>
+      <li>Ajoute <span class="k">Copier dans le presse-papiers</span>, avec <span class="k">Local uniquement</span>.</li>
+      <li>Facultatif : <span class="k">Afficher la notification</span> « Noté ».</li>
+      <li>Réglages › <span class="k">Bouton Action</span> : fais glisser jusqu’à <span class="k">Raccourci</span>, choisis <span class="k">FinanceL éclair</span>.</li>
+    </ol>
+    <p class="muted">Sans bouton Action : Réglages › Accessibilité › Toucher › <span class="k">Toucher le dos</span> › Toucher deux fois › FinanceL éclair. Ou ajoute le raccourci au Centre de contrôle.</p>
+    <p class="muted">À l’ouverture de FinanceL, ces montants arrivent avec les autres. Si un même montant existe déjà à 3 jours près, l’app demande si c’est le même.</p>
+  </section>
+
+  <section class="card">
     <h2>Étape 4 · Tester les paiements</h2>
     <ol class="steps">
       <li>Fais un petit achat avec Apple Pay <span class="k">en magasin</span>.</li>
-      <li>Fais un achat Apple Pay <span class="k">en ligne ou dans une app</span>.</li>
+      <li>Fais un achat Apple Pay <span class="k">en ligne</span>, puis appuie sur le bouton Action et tape son montant.</li>
       <li>Si tu peux, un <span class="k">remboursement</span> sur ta carte.</li>
       <li>Ouvre FinanceL et touche <span class="k">Récupérer mes paiements Apple Pay</span>, puis <span class="k">Coller</span> quand l’iPhone le propose. Les paiements apparaissent.</li>
       <li>Fais un autre paiement, puis recommence : seul le nouveau doit s’ajouter.</li>

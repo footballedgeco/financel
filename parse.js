@@ -67,7 +67,7 @@ export function parseAmount(raw) {
 /** Forme d'une ligne sans ses chiffres, pour le bilan : « 9999-99-99;99,99 € ». */
 export const shape = (line) => line.replace(/\d/g, '9');
 
-/** Lit un texte entier. Retourne { entries:[{date, cents}], rejected:[ligne], shapes:Set }. */
+/** Lit un texte entier. Retourne { entries:[{date, cents, origin}], rejected:[ligne], shapes:Set }. */
 export function parseFile(text) {
   const entries = [];
   const rejected = [];
@@ -76,12 +76,14 @@ export function parseFile(text) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
     shapes.add(shape(line));
-    const i = line.indexOf(';');
-    if (i < 0) { rejected.push(line); continue; }
-    const date = parseDate(line.slice(0, i));
-    const cents = parseAmount(line.slice(i + 1));
+    const parts = line.split(';');
+    if (parts.length < 2) { rejected.push(line); continue; }
+    const date = parseDate(parts[0]);
+    const cents = parseAmount(parts[1]);
     if (!date || cents === null || cents === 0) { rejected.push(line); continue; }
-    entries.push({ date, cents });
+    // 3e champ facultatif : « eclair » = saisi au bouton Action (achat en ligne).
+    const origin = /^\s*e/i.test(parts[2] || '') ? 'eclair' : 'raccourci';
+    entries.push({ date, cents, origin });
   }
   return { entries, rejected, shapes };
 }
@@ -92,13 +94,13 @@ export function parseFile(text) {
 export function newEntries(entries, known) {
   const have = new Map();
   for (const k of known) {
-    const key = `${k.date}|${k.cents}`;
+    const key = `${k.origin}|${k.date}|${k.cents}`;
     have.set(key, (have.get(key) || 0) + 1);
   }
   const seen = new Map();
   const out = [];
   for (const e of entries) {
-    const key = `${e.date}|${e.cents}`;
+    const key = `${e.origin || 'raccourci'}|${e.date}|${e.cents}`;
     const n = (seen.get(key) || 0) + 1;
     seen.set(key, n);
     if (n > (have.get(key) || 0)) out.push(e);
