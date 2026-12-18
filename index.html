@@ -18,67 +18,118 @@
 :root{
   --bg:#FFF4F7; --card:#FFFFFF; --ink:#2E1A24; --muted:#6F5563; --line:#F6D5E1;
   --accent:#C2185B; --accent-ink:#FFFFFF; --soft:#FCE4EC; --ok:#2E7D5B; --warn:#9A5B00; --bad:#B3261E;
-  --radius:24px;
+  --todo:#FFE9F0; --todo-ink:#8E1148; --strong:#2E1A24; --strong-ink:#FFFFFF;
+  --c-mint:#E3F4EA; --c-sky:#E6EEFB; --c-peach:#FDEDE2; --c-lilac:#F0E9FB; --c-rose:#FCE4EC; --c-sand:#F8F0DC; --c-grey:#F1EDEF;
+  --radius:24px; --tabbar:72px;
 }
 @media (prefers-color-scheme: dark){
   :root{ --bg:#1F1419; --card:#2B1C23; --ink:#FBEFF3; --muted:#D3B3C1; --line:#43303A;
-         --accent:#F48FB1; --accent-ink:#3A0D1F; --soft:#3A2530; --ok:#8BD3AE; --warn:#F2B84B; --bad:#FF8A80; }
+         --accent:#F48FB1; --accent-ink:#3A0D1F; --soft:#3A2530; --ok:#8BD3AE; --warn:#F2B84B; --bad:#FF8A80;
+         --todo:#45202F; --todo-ink:#FFC1D6; --strong:#FBEFF3; --strong-ink:#2B1C23;
+         --c-mint:#1F3A2C; --c-sky:#1F2D45; --c-peach:#45301F; --c-lilac:#33264A; --c-rose:#4A2335; --c-sand:#3F3620; --c-grey:#3A2F34; }
 }
-*{box-sizing:border-box}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);
   font:17px/1.45 ui-rounded,"SF Pro Rounded",-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;
   -webkit-text-size-adjust:100%}
-body{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
-main{max-width:560px;margin:0 auto;padding:20px 16px 48px;display:flex;flex-direction:column;gap:16px}
-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
-header h1{font-size:24px;margin:0;letter-spacing:-.01em;color:var(--accent)}
-.tag{font-size:13px;color:var(--accent);background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:2px 10px}
-.card{background:var(--card);border:1px solid var(--line);box-shadow:0 6px 20px rgba(194,24,91,.07);border-radius:var(--radius);padding:18px;display:flex;flex-direction:column;gap:12px}
-.card h2{font-size:18px;margin:0}
-.big{font-size:34px;font-weight:700;letter-spacing:-.02em;margin:0}
+body{padding:env(safe-area-inset-top) 0 0}
+main{max-width:560px;margin:0 auto;padding:20px 20px calc(40px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:18px}
+main.has-tabs{padding-bottom:calc(var(--tabbar) + 32px + env(safe-area-inset-bottom))}
+header.top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+h1{font-size:30px;line-height:1.15;margin:0;letter-spacing:-.01em}
+h2{font-size:19px;margin:0}
+h3{font-size:16px;margin:0}
+.date{font-size:15px;color:var(--muted);margin:0 0 4px}
+.lead{color:var(--muted);font-size:15px;margin:-8px 0 0}
+.card{background:var(--card);border:1px solid var(--line);box-shadow:0 6px 20px rgba(194,24,91,.07);border-radius:var(--radius);padding:22px 20px;display:flex;flex-direction:column;gap:12px}
+details.card{display:block}
+details.card>*+*{margin-top:12px}
+details.card summary{min-height:28px}
+.card.center{align-items:center;text-align:center}
+.todo{background:var(--todo);border-radius:20px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.todo .kicker{font-size:13px;font-weight:700;color:var(--todo-ink);text-transform:uppercase;letter-spacing:.5px;margin:0}
+.todo .t{font-size:18px;font-weight:600;line-height:1.35;margin:0}
+.huge{font-size:52px;font-weight:700;letter-spacing:-1px;margin:0;font-variant-numeric:tabular-nums;line-height:1.1}
+.big{font-size:40px;font-weight:700;letter-spacing:-.5px;margin:0;font-variant-numeric:tabular-nums}
 p{margin:0}
 .muted{color:var(--muted);font-size:15px}
+.small{font-size:13px;color:var(--muted)}
+a{color:var(--accent)}
 a.btn{text-decoration:none}
-button,.btn{appearance:none;border:0;border-radius:999px;min-height:50px;padding:12px 18px;font:inherit;font-weight:600;
+button,.btn{appearance:none;border:0;border-radius:999px;min-height:50px;padding:12px 20px;font:inherit;font-weight:600;
   background:var(--accent);color:var(--accent-ink);cursor:pointer;width:100%;text-align:center;display:block}
+.btn.inline,button.inline{width:auto;align-self:flex-start;display:inline-block}
+button.strong{background:var(--strong);color:var(--strong-ink);border-radius:14px}
 button.secondary,.btn.secondary{background:transparent;color:var(--accent);border:1.5px solid var(--accent)}
 button.danger{background:transparent;color:var(--bad);border:1.5px solid var(--bad)}
-button.link{background:none;color:var(--accent);min-height:44px;padding:8px;font-weight:500;text-decoration:underline}
+button.link,.link{background:none;color:var(--accent);min-height:44px;padding:8px 0;font-weight:500;text-align:left;width:auto;display:inline-flex;align-items:center;text-decoration:none;border-radius:8px}
+button.back{background:none;color:var(--accent);min-height:44px;padding:0;font-weight:500;width:auto;text-align:left;font-size:16px}
+button.icon{width:44px;height:44px;min-height:44px;padding:10px;border-radius:50%;background:var(--card);color:var(--accent);border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;flex:0 0 44px}
 button:disabled{opacity:.5}
-.row{display:flex;gap:10px}
+.links{display:flex;flex-direction:column;gap:0}
+.row{display:flex;gap:10px;align-items:center}
 .row>*{flex:1}
+.between{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
 label{font-size:15px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
-input,select,textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;min-height:48px;width:100%}
+label.check{flex-direction:row;align-items:center;gap:10px;color:var(--ink);min-height:44px}
+label.check input{width:24px;height:24px;min-height:0;accent-color:var(--accent)}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:12px;min-height:50px;width:100%}
+input.amount{font-size:40px;font-weight:700;text-align:center;letter-spacing:-.5px;min-height:76px}
 textarea{min-height:96px}
 .words{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:0;padding:0;list-style:none;counter-reset:w}
 .words li{background:var(--soft);border-radius:12px;padding:10px 12px;font-weight:600;counter-increment:w}
 .words li::before{content:counter(w) ". ";color:var(--muted);font-weight:400}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.catbtn{border-radius:18px;min-height:72px;color:var(--ink);font-size:17px;font-weight:600;background:var(--c-grey)}
+.c-mint{background:var(--c-mint)} .c-sky{background:var(--c-sky)} .c-peach{background:var(--c-peach)} .c-lilac{background:var(--c-lilac)} .c-rose{background:var(--c-rose)} .c-sand{background:var(--c-sand)} .c-grey{background:var(--c-grey)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{width:auto;min-height:44px;padding:8px 16px;border-radius:999px;background:var(--soft);color:var(--ink);font-weight:500;font-size:15px}
+.chip.on{background:var(--accent);color:var(--accent-ink)}
+.seg{display:flex;background:var(--soft);border-radius:999px;padding:4px;gap:4px}
+.seg button{background:transparent;color:var(--ink);min-height:42px;font-weight:600}
+.seg button.on{background:var(--card);color:var(--accent);box-shadow:0 1px 4px rgba(0,0,0,.08)}
 .list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
-.list li{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.list li{border-top:1px solid var(--line)}
 .list li:first-child{border-top:0}
-.list .amt{font-weight:600;font-variant-numeric:tabular-nums}
-.list .in{color:var(--ok)}
+.list .item{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;width:100%;background:none;color:var(--ink);border-radius:0;min-height:52px;font-weight:400;text-align:left}
+.list .item .sub{display:block;font-size:13px;color:var(--muted)}
+.amt{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.in{color:var(--ok)}
+.chev{color:var(--muted);flex:0 0 auto}
+.budrow{display:flex;flex-direction:column;gap:8px;padding:14px 0;width:100%;background:none;color:var(--ink);border-radius:0;text-align:left;font-weight:400;min-height:0}
+.bar{height:10px;border-radius:5px;background:var(--soft);overflow:hidden}
+.bar>span{display:block;height:100%;border-radius:5px;background:var(--ok)}
+.bar>span.warn{background:var(--warn)} .bar>span.bad{background:var(--bad)} .bar>span.acc{background:var(--accent)}
+.status{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600}
+.status.ok{color:var(--ok)} .status.warn{color:var(--warn)} .status.bad{color:var(--bad)}
+.light{width:12px;height:12px;border-radius:6px;background:currentColor;flex:0 0 12px}
 .checks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .checks li{display:flex;gap:10px;align-items:flex-start}
 .dot{flex:0 0 22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff;margin-top:1px}
 .dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)} .dot.wait{background:var(--muted)} .dot.warn{background:var(--warn)}
 @media (prefers-color-scheme: dark){ .dot{color:#0B2A20} }
 .msg{border-radius:12px;padding:12px;background:var(--bg);font-size:15px}
-.msg.ok{border-left:0;outline:1.5px solid var(--ok)}
-.msg.bad{outline:1.5px solid var(--bad)}
-.msg.warn{outline:1.5px solid var(--warn)}
+.msg.ok{outline:1.5px solid var(--ok)} .msg.bad{outline:1.5px solid var(--bad)} .msg.warn{outline:1.5px solid var(--warn)}
+.keep{background:var(--soft);border-radius:16px;padding:14px 16px;font-weight:600}
+.term{background:none;border:0;padding:0;min-height:0;width:auto;display:inline;font:inherit;color:var(--accent);text-decoration:underline dotted;text-underline-offset:3px;font-weight:inherit}
 [hidden]{display:none!important}
 details summary{cursor:pointer;color:var(--accent);font-weight:600;min-height:44px;display:flex;align-items:center}
 code{font-family:ui-monospace,Menlo,monospace;font-size:14px;background:var(--bg);padding:1px 5px;border-radius:6px}
-pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,monospace;font-size:13px;background:var(--bg);padding:10px;border-radius:10px;margin:0}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+nav.tabs{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-around;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);z-index:5}
+nav.tabs button{background:none;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:3px;min-width:72px;width:auto;font-size:12px;font-weight:500;padding:6px 4px;min-height:52px;border-radius:12px}
+nav.tabs button[aria-current="page"]{color:var(--accent);font-weight:700}
+.overlay{position:fixed;inset:0;background:rgba(46,26,36,.45);display:flex;align-items:flex-end;justify-content:center;z-index:20;padding:0 8px}
+.sheet{background:var(--card);width:100%;max-width:560px;border-radius:28px 28px 0 0;padding:24px 20px calc(24px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px;max-height:85vh;overflow:auto}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tabbar) + 24px + env(safe-area-inset-bottom));background:var(--strong);color:var(--strong-ink);padding:12px 18px;border-radius:16px;z-index:30;font-size:15px;max-width:90vw;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.2)}
+.steps{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px}
+.progress{font-size:13px;color:var(--muted);font-weight:600;letter-spacing:.3px}
 </style>
 </head>
 <body>
 <main>
-  <header>
-    <h1>FinanceL</h1>
-    <span class="tag" id="version">prototype</span>
+  <header class="top" id="pre-header">
+    <h1 style="color:var(--accent)">FinanceL</h1>
   </header>
 
   <!-- Pas installée sur l'écran d'accueil -->
@@ -86,17 +137,16 @@ pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,mo
     <h2>Installe d'abord l'app</h2>
     <p>Dans Safari, touche <strong>Partager</strong>, puis <strong>Sur l'écran d'accueil</strong>, puis <strong>Ajouter</strong>. Ouvre ensuite FinanceL depuis son icône.</p>
     <p class="muted">Ouverte dans Safari, l'app n'est pas protégée contre l'effacement automatique des données par iOS.</p>
-    <a class="btn secondary" href="guide.html">Voir le guide de test</a>
     <button class="link" id="install-skip">Continuer quand même (test)</button>
   </section>
 
   <!-- Première ouverture -->
   <section class="card" id="setup" hidden>
     <h2>Bienvenue</h2>
-    <p>Tes données restent sur cet iPhone, chiffrées. Face ID sert de clé.</p>
+    <p>FinanceL t’aide à répartir ton salaire, épargner, préparer tes impôts et apprendre à investir. Une chose à la fois.</p>
+    <p class="muted">Tes données restent sur cet iPhone, chiffrées. Face ID sert de clé. Aucun serveur, aucune statistique.</p>
     <button id="setup-go">Créer mon verrou Face ID</button>
     <button class="link" id="setup-restore">J'ai une sauvegarde à restaurer</button>
-    <a class="btn secondary" href="guide.html">Voir le guide de test</a>
     <div class="msg" id="setup-msg" hidden></div>
   </section>
 
@@ -138,70 +188,11 @@ pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,mo
     <div class="msg" id="lock-msg" hidden></div>
   </section>
 
-  <!-- App déverrouillée -->
-  <div id="app" hidden style="display:flex;flex-direction:column;gap:16px">
-
-    <section class="card">
-      <h2>Mes paiements Apple Pay</h2>
-      <p class="muted">Ton raccourci note chaque paiement (date et montant) dans son carnet. Touche le bouton, puis choisis <code>paiements.txt</code> : les nouveaux paiements entrent, ceux déjà reçus sont ignorés.</p>
-      <label class="btn" for="import-file">Récupérer mes paiements Apple Pay</label>
-      <input type="file" id="import-file" accept=".txt,text/plain" class="visually-hidden">
-      <p class="muted">Le carnet est dans Fichiers › Sur mon iPhone › FinanceL. Ce n’est pas un relevé de banque, juste les dates et montants notés par ton raccourci.</p>
-      <div class="msg" id="import-msg" hidden></div>
-    </section>
-
-    <section class="card">
-      <h2>Paiements reçus</h2>
-      <p class="big" id="ops-count">0</p>
-      <ul class="list" id="ops-list"></ul>
-      <button class="link" id="ops-more" hidden>Tout afficher</button>
-    </section>
-
-    <section class="card">
-      <h2>Ajouter à la main</h2>
-      <div class="row">
-        <label>Montant (€)<input type="text" inputmode="decimal" id="man-amount" placeholder="12,50"></label>
-        <label>Date<input type="date" id="man-date"></label>
-      </div>
-      <label>Sens
-        <select id="man-sens">
-          <option value="out">Dépense</option>
-          <option value="in">Entrée (salaire, virement reçu)</option>
-        </select>
-      </label>
-      <button id="man-go">Ajouter</button>
-      <div class="msg" id="man-msg" hidden></div>
-    </section>
-
-    <section class="card">
-      <h2>Stockage</h2>
-      <p class="big" id="st-days" style="font-size:26px">–</p>
-      <ul class="checks" id="st-checks"></ul>
-      <button class="secondary" id="st-persist">Demander le stockage persistant</button>
-    </section>
-
-    <section class="card">
-      <h2>Sauvegarde</h2>
-      <p class="muted" id="bk-last">Jamais sauvegardé.</p>
-      <p class="muted">Fichier chiffré, illisible sans ton code de secours. Range-le dans Fichiers.</p>
-      <button id="bk-go">Sauvegarder maintenant</button>
-      <div class="msg" id="bk-msg" hidden></div>
-    </section>
-
-    <section class="card">
-      <h2>Bilan du test</h2>
-      <ul class="checks" id="diag"></ul>
-      <button class="secondary" id="diag-copy">Copier le bilan</button>
-      <p class="muted">Le bilan ne contient ni montant ni date, seulement des oui / non et des formats (ex. <code>9999-99-99;99,99 €</code>).</p>
-    </section>
-
-    <section class="card">
-      <a class="btn secondary" href="guide.html">Créer le raccourci Apple Pay</a>
-      <button class="secondary" id="do-lock">Verrouiller</button>
-      <button class="danger" id="do-wipe">Tout effacer</button>
-    </section>
-  </div>
+  <!-- App déverrouillée : les écrans sont dessinés par app.js -->
+  <div id="app" hidden style="display:flex;flex-direction:column;gap:18px"></div>
 </main>
+<nav class="tabs" id="tabs" hidden aria-label="Navigation"></nav>
+<input type="file" id="import-file" accept=".txt,text/plain" class="visually-hidden" aria-hidden="true" tabindex="-1">
 <script type="module" src="app.js"></script>
 </body>
 </html>

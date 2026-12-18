@@ -1,8 +1,10 @@
 // Garde l'app en cache pour qu'elle marche hors ligne.
 // Ne touche jamais aux données (elles sont dans IndexedDB, pas dans ce cache).
-const VERSION = 'financel-0.2.1';
-const FILES = ['./', 'index.html', 'app.js', 'vault.js', 'parse.js', 'words.js', 'manifest.webmanifest', 'guide.html', 'guide.js',
-  'icons/rose-180.png', 'icons/rose-192.png', 'icons/rose-512.png'];
+// Quand cette version change, l'iPhone télécharge la nouvelle app ; à l'ouverture suivante,
+// app.js fait une sauvegarde chiffrée des données AVANT de les adapter (voir loadAll).
+const VERSION = 'financel-1.0.0';
+const FILES = ['./', 'index.html', 'app.js', 'vault.js', 'model.js', 'content.js', 'parse.js', 'words.js', 'manifest.webmanifest',
+  'guide.html', 'guide.js', 'markets.json', 'icons/rose-180.png', 'icons/rose-192.png', 'icons/rose-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

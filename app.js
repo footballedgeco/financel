@@ -1,50 +1,59 @@
+// FinanceL : écrans et parcours. La logique de calcul est dans model.js, le coffre chiffré dans vault.js.
 import * as V from './vault.js';
-import { parseFile, newEntries, parseAmount, findNear } from './parse.js';
+import * as M from './model.js';
+import * as C from './content.js';
+import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '0.2.1';
+const APP_VERSION = '1.0.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
-const SCREENS = ['install', 'setup', 'recovery', 'restore', 'lock', 'app'];
-function show(id) { for (const s of SCREENS) $(s).hidden = s !== id; window.scrollTo(0, 0); }
+const PRE = ['install', 'setup', 'recovery', 'restore', 'lock', 'app'];
+function show(id) {
+  for (const s of PRE) $(s).hidden = s !== id;
+  $('pre-header').hidden = id === 'app';
+  if (id !== 'app') { $('tabs').hidden = true; document.querySelector('main').classList.remove('has-tabs'); }
+  window.scrollTo(0, 0);
+}
 function msg(id, text, kind = '') {
   const el = $(id);
   el.hidden = !text;
   el.className = 'msg' + (kind ? ' ' + kind : '');
   el.textContent = text || '';
 }
-const euro = (c) => (c / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
-const frDate = (d) => d.split('-').reverse().join('/');
-const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const euro = (c, dec) => M.fmtEuro(c, dec);
+const frDate = (d) => d.slice(8, 10) + '/' + d.slice(5, 7);
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const longDate = (d) => cap(new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }));
+const today = () => M.todayISO();
+const thisMonth = () => today().slice(0, 7);
 const daysSince = (iso) => Math.floor((Date.now() - Date.parse(iso)) / 86400000);
 const isStandalone = () => window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const iosVersion = () => { const m = navigator.userAgent.match(/OS (\d+)[._](\d+)/); return m ? `${m[1]}.${m[2]}` : null; };
+const uid = () => crypto.randomUUID();
+const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
 
-$('version').textContent = 'prototype ' + APP_VERSION;
-
-// ---------- statistiques non sensibles (en clair) ----------
+// ---------- statistiques techniques (en clair, sans montant ni date de paiement) ----------
 async function stats() { return (await V.getMeta('stats')) || {}; }
 async function bumpStats(patch) { const s = { ...(await stats()), ...patch }; await V.setMeta('stats', s); return s; }
 
 // ---------- état en mémoire (seulement déverrouillé) ----------
 let OPS = [];
-let showAll = false;
+let ST = null;
 let pendingWords = null;
 let pendingPasskey = null;
 let restoreMode = false;
 
-// ---------- démarrage ----------
+// =====================================================================
+// Démarrage, première ouverture, verrou (repris du prototype validé)
+// =====================================================================
 async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   const s = await stats();
   const now = new Date().toISOString();
-  await bumpStats({
-    firstOpen: s.firstOpen || now,
-    opens: (s.opens || 0) + 1,
-    lastOpen: now,
-    standaloneSeen: s.standaloneSeen || isStandalone(),
-  });
+  await bumpStats({ firstOpen: s.firstOpen || now, opens: (s.opens || 0) + 1, lastOpen: now, standaloneSeen: s.standaloneSeen || isStandalone() });
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if (isIOS() && !isStandalone() && !sessionStorage.getItem('skipInstall')) return show('install');
   route();
 }
@@ -55,12 +64,9 @@ async function route() {
   $('lock-faceid').hidden = !v.wrapPrf;
   if (!v.wrapPrf) msg('lock-msg', 'Face ID n’a pas pu être activé sur cet iPhone : utilise ton code de secours.', 'warn');
   show('lock');
-  // Proposer Face ID tout de suite, sans attendre un toucher, ne marche pas sur iOS : il faut un geste.
 }
-
 $('install-skip').onclick = () => { sessionStorage.setItem('skipInstall', '1'); route(); };
 
-// ---------- première ouverture ----------
 $('setup-go').onclick = async () => {
   msg('setup-msg', '');
   if (!V.webauthnAvailable()) {
@@ -80,20 +86,19 @@ $('setup-go').onclick = async () => {
   }
   pendingWords = restoreMode ? pendingWords : V.newRecoveryCode();
   if (restoreMode) return finishRestore();
-  const ol = $('recovery-words');
-  ol.replaceChildren(...pendingWords.map((w) => Object.assign(document.createElement('li'), { textContent: w })));
+  $('recovery-words').replaceChildren(...pendingWords.map((w) => Object.assign(document.createElement('li'), { textContent: w })));
   show('recovery');
 };
 $('recovery-done').onclick = async () => {
   if (!confirm('Tu as bien noté les 6 mots sur papier ?')) return;
   await V.createVault(pendingPasskey, pendingWords);
   await V.writeCanary();
+  await V.setMeta('appVersion', APP_VERSION);
   pendingWords = null;
   pendingPasskey = null;
   enterApp();
 };
 
-// ---------- restauration ----------
 let restoreData = null;
 $('setup-restore').onclick = () => { msg('restore-msg', ''); show('restore'); };
 $('restore-cancel').onclick = () => { restoreMode = false; show('setup'); };
@@ -101,10 +106,10 @@ $('restore-go').onclick = async () => {
   const f = $('restore-file').files[0];
   const code = $('restore-code').value;
   if (!f || !code.trim()) return msg('restore-msg', 'Choisis le fichier et écris les 6 mots.', 'warn');
+  msg('restore-msg', 'Ouverture…');
   try {
-    const file = JSON.parse(await f.text());
-    restoreData = await V.openBackup(file, code);
-  } catch (e) {
+    restoreData = await V.openBackup(JSON.parse(await f.text()), code);
+  } catch {
     return msg('restore-msg', 'Impossible d’ouvrir cette sauvegarde : fichier ou code incorrect.', 'bad');
   }
   restoreMode = true;
@@ -115,13 +120,15 @@ $('restore-go').onclick = async () => {
 async function finishRestore() {
   await V.createVault(pendingPasskey, pendingWords, restoreData.dek);
   await V.putOps(restoreData.data.ops);
+  if (restoreData.data.state) await V.setState(restoreData.data.state);
+  // une sauvegarde au format actuel n'a pas besoin de migration ; une plus ancienne sera migrée (avec sauvegarde avant)
+  if (restoreData.data.state && restoreData.data.state.v >= M.STATE_VERSION) await V.setMeta('appVersion', APP_VERSION);
   await V.writeCanary(restoreData.data.canary && restoreData.data.canary.at);
   await bumpStats({ restoredAt: new Date().toISOString() });
   restoreMode = false; restoreData = null; pendingWords = null; pendingPasskey = null;
   enterApp();
 }
 
-// ---------- verrou ----------
 $('lock-faceid').onclick = async () => {
   msg('lock-msg', '');
   try {
@@ -138,16 +145,17 @@ $('lock-code-go').onclick = async () => {
   try {
     await V.unlockWithCode($('lock-code').value);
     $('lock-code').value = '';
+    msg('lock-msg', '');
     enterApp();
   } catch {
     msg('lock-msg', 'Code incorrect.', 'bad');
   }
 };
-$('do-lock').onclick = () => { doLock(); };
 function doLock() {
   V.lock();
-  OPS = [];
-  $('ops-list').replaceChildren();
+  OPS = []; ST = null;
+  $('app').replaceChildren();
+  closeOverlay();
   route();
 }
 let hiddenAt = 0;
@@ -156,211 +164,1529 @@ document.addEventListener('visibilitychange', () => {
   else if (hiddenAt && Date.now() - hiddenAt > AUTO_LOCK_MS && V.isUnlocked()) doLock();
 });
 
-// ---------- app ----------
+// =====================================================================
+// Chargement, migration, sauvegarde avant mise à jour
+// =====================================================================
+async function loadAll() {
+  const { ops, broken } = await V.allOps();
+  if (broken) await bumpStats({ brokenRecords: broken });
+  OPS = ops;
+  const old = await V.getState();
+  const lastVersion = await V.getMeta('appVersion');
+  const upgrading = lastVersion !== APP_VERSION || !old || old.v < M.STATE_VERSION;
+  const hasData = OPS.length > 0 || !!old;
+  let snap = null;
+  if (upgrading && hasData) {
+    // 1. Sauvegarde chiffrée des données telles qu'elles sont, avant d'y toucher.
+    snap = { from: lastVersion || '0.2', to: APP_VERSION, at: new Date().toISOString(), file: await V.makeBackup() };
+    await V.setMeta('preUpdate', snap);
+  }
+  try {
+    // 2. Migration étape par étape (format 1 → 2…).
+    const { st, fixed } = M.migrateState(old ? structuredClone(old) : null, OPS);
+    if (fixed.length) await V.putOps(fixed);
+    if (upgrading && snap) st.updateNotice = { from: snap.from, to: APP_VERSION };
+    ST = st;
+    await V.setState(ST);
+    await V.setMeta('appVersion', APP_VERSION);
+  } catch (e) {
+    // 3. En cas d'échec : retour aux données d'avant.
+    if (snap) {
+      const data = await V.openOwnBackup(snap.file);
+      await V.clearOps();
+      await V.putOps(data.ops);
+      if (data.state) await V.setState(data.state);
+    }
+    throw e;
+  }
+  await applyRecurrents();
+}
+async function saveState() { await V.setState(ST); }
+async function saveOps(list) {
+  for (const o of list) o.id = o.id || uid();
+  await V.putOps(list);
+  for (const o of list) {
+    const i = OPS.findIndex((x) => x.id === o.id);
+    if (i >= 0) OPS[i] = o; else OPS.push(o);
+  }
+}
+async function deleteOp(op) {
+  await V.deleteOps([op.id]);
+  OPS = OPS.filter((o) => o.id !== op.id);
+}
+async function applyRecurrents() {
+  const due = M.dueRecurrents(ST, today());
+  if (!due.length) return;
+  const now = new Date().toISOString();
+  const list = due.map((d) => ({ ...d.op, createdAt: now }));
+  for (const d of due) ST.recDone[d.key] = true;
+  // un récurrent lié à un emprunt rembourse la dette
+  for (const o of list) {
+    const r = ST.recurrents.find((x) => x.id === o.recId);
+    if (r && r.debtId) payDebt(r.debtId, o.cents);
+  }
+  await saveOps(list);
+  await saveState();
+}
+function payDebt(debtId, cents) {
+  const d = ST.debts.find((x) => x.id === debtId);
+  if (!d) return;
+  d.paid = (d.paid || 0) + cents;
+  if (d.paid >= d.cents) {
+    d.done = true; d.doneAt = today();
+    for (const r of ST.recurrents) if (r.debtId === d.id) r.active = false;
+  }
+}
+
 async function enterApp() {
   show('app');
-  $('man-date').value = today();
-  await reloadOps();
-  await renderStorage();
-  await renderDiag();
+  try {
+    await loadAll();
+  } catch (e) {
+    $('app').replaceChildren(h('section', { class: 'card' }, h('h2', null, 'Mise à jour impossible'),
+      h('p', null, 'Tes données n’ont pas été modifiées : elles sont revenues à leur état d’avant. Ferme l’app et rouvre-la. Si ça recommence, fais une sauvegarde depuis l’ancienne version et envoie le message ci-dessous.'),
+      h('p', { class: 'small' }, String(e && e.message || e))));
+    return;
+  }
+  nav.tab = 'home'; nav.stack = [];
+  if (!ST.profile.onboarded) nav.stack = [{ name: 'onb', params: {} }];
+  render();
 }
-async function reloadOps() {
-  const { ops, broken } = await V.allOps();
-  OPS = ops.sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
-  if (broken) await bumpStats({ brokenRecords: broken });
-  renderOps();
-}
-const ORIGIN = { raccourci: 'En magasin', eclair: 'Ajout éclair', manuel: 'À la main' };
-const visible = () => OPS.filter((o) => !o.ignored);
-function renderOps() {
-  const OPS = visible();
-  $('ops-count').textContent = OPS.length === 0 ? 'Aucun' : `${OPS.length} paiement${OPS.length > 1 ? 's' : ''}`;
-  const list = showAll ? OPS : OPS.slice(0, 15);
-  $('ops-list').replaceChildren(...list.map((o) => {
-    const li = document.createElement('li');
-    const left = document.createElement('span');
-    left.textContent = `${frDate(o.date)} · ${ORIGIN[o.origin] || o.origin}`;
-    const right = document.createElement('span');
-    right.className = 'amt' + (o.sens === 'in' ? ' in' : '');
-    right.textContent = (o.sens === 'in' ? '+ ' : '') + euro(Math.abs(o.cents)) + (o.cents < 0 && o.sens !== 'in' ? ' (remb.)' : '');
-    li.append(left, right);
-    return li;
-  }));
-  $('ops-more').hidden = showAll || OPS.length <= 15;
-}
-$('ops-more').onclick = () => { showAll = true; renderOps(); };
 
-// ---------- récupération des paiements ----------
-async function importText(text, source) {
-  const { entries, rejected, shapes } = parseFile(text);
+// =====================================================================
+// Petits outils d'interface
+// =====================================================================
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else if (k === 'class') el.className = v;
+      else if (k === 'style') el.style.cssText = v;
+      else if (k === 'value') el.value = v;
+      else if (k === 'checked') el.checked = !!v;
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+  }
+  for (const c of kids.flat(Infinity)) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+const ICONS = {
+  home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  budget: '<circle cx="12" cy="12" r="9"/><path d="M12 3v9l6 5"/>',
+  epargne: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a4 4 0 0 1 8 0v2"/>',
+  investir: '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+};
+function icon(name, size = 24) {
+  const s = h('span', { 'aria-hidden': 'true', style: `display:inline-flex;width:${size}px;height:${size}px` });
+  s.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+  return s;
+}
+/** Texte avec mots du lexique entre crochets : « un taux [taux neutre] ». */
+function rich(str) {
+  const out = [];
+  str.split(/(\[[^\]]+\])/).forEach((part) => {
+    const m = part.match(/^\[(.+)\]$/);
+    if (m) out.push(h('button', { class: 'term', type: 'button', onclick: () => explain(m[1]) }, m[1]));
+    else if (part) out.push(part);
+  });
+  return out;
+}
+function explain(term) {
+  const t = C.TERMS[term] || C.TERMS[Object.keys(C.TERMS).find((k) => k.toLowerCase() === term.toLowerCase())];
+  sheet([h('h2', null, cap(term)), h('p', null, t || ''), h('button', { onclick: closeOverlay }, 'Compris')]);
+}
+let overlayResolve = null;
+function sheet(nodes) {
+  closeOverlay();
+  const ov = h('div', { class: 'overlay', id: 'overlay', onclick: (e) => { if (e.target.id === 'overlay') closeOverlay(); } },
+    h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true' }, nodes));
+  document.body.append(ov);
+  const f = ov.querySelector('input,textarea');
+  if (f) setTimeout(() => f.focus(), 50);
+}
+function closeOverlay(value) {
+  const ov = $('overlay');
+  if (ov) ov.remove();
+  if (overlayResolve) { const r = overlayResolve; overlayResolve = null; r(value); }
+}
+/** Question avec boutons : retourne la valeur du bouton choisi (undefined si fermé). */
+function ask(title, text, buttons) {
+  return new Promise((resolve) => {
+    sheet([h('h2', null, title), text ? h('p', null, text) : null,
+      ...buttons.map((b) => h('button', { class: b.kind || '', onclick: () => closeOverlay(b.value) }, b.label))]);
+    overlayResolve = resolve;
+  });
+}
+/** Demande un montant. */
+function askAmount(title, text, initial = '') {
+  return new Promise((resolve) => {
+    const inp = h('input', { class: 'amount', inputmode: 'decimal', placeholder: '0 €', value: initial, 'aria-label': 'Montant en euros' });
+    const err = h('p', { class: 'small', hidden: true }, 'Indique un montant.');
+    const ok = () => {
+      const c = parseAmount(inp.value);
+      if (!c || c <= 0) { err.hidden = false; return; }
+      closeOverlay(c);
+    };
+    sheet([h('h2', null, title), text ? h('p', { class: 'muted' }, text) : null, inp, err,
+      h('button', { onclick: ok }, 'Valider'), h('button', { class: 'link', onclick: () => closeOverlay() }, 'Annuler')]);
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
+    overlayResolve = resolve;
+  });
+}
+let toastTimer = null;
+function toast(text) {
+  const old = $('toast');
+  if (old) old.remove();
+  document.body.append(h('div', { class: 'toast', id: 'toast', role: 'status' }, text));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { const t = $('toast'); if (t) t.remove(); }, 3500);
+}
+function amountInput(id, value) {
+  return h('input', { id, inputmode: 'decimal', placeholder: '0', value: value ? (value / 100).toLocaleString('fr-FR') : '', autocomplete: 'off' });
+}
+const readAmount = (id) => parseAmount($(id).value || '');
+function bar(spent, quota, kind) {
+  const pct = quota > 0 ? Math.min(100, Math.round((spent / quota) * 100)) : (spent > 0 ? 100 : 0);
+  return h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' },
+    h('span', { class: kind || '', style: `width:${pct}%` }));
+}
+function statusLine(kind, text) {
+  return h('div', { class: 'status ' + kind }, h('span', { class: 'light', 'aria-hidden': 'true' }), text);
+}
+function item(main, sub, right, onclick) {
+  return h('li', null, h('button', { class: 'item', onclick },
+    h('span', null, main, sub ? h('span', { class: 'sub' }, sub) : null),
+    h('span', { class: 'row', style: 'flex:0 0 auto;gap:6px' }, right ? h('span', { class: 'amt' }, right) : null, onclick ? h('span', { class: 'chev' }, icon('chev', 18)) : null)));
+}
+
+// =====================================================================
+// Navigation : 4 onglets + écrans empilés
+// =====================================================================
+const nav = { tab: 'home', stack: [] };
+const TABS = [['home', 'Aujourd’hui'], ['budget', 'Budget'], ['epargne', 'Épargne'], ['investir', 'Investir']];
+const S = {}; // écrans
+function current() { return nav.stack.length ? nav.stack[nav.stack.length - 1] : { name: nav.tab, params: {} }; }
+function render(keepScroll) {
+  if (!ST) return;
+  const y = window.scrollY;
+  const cur = current();
+  const nodes = S[cur.name](cur.params || {});
+  $('app').replaceChildren(...nodes.flat(Infinity).filter(Boolean));
+  const root = !nav.stack.length;
+  $('tabs').hidden = !root;
+  document.querySelector('main').classList.toggle('has-tabs', root);
+  $('tabs').replaceChildren(...TABS.map(([id, label]) => h('button', {
+    'aria-current': nav.tab === id ? 'page' : null, onclick: () => { nav.tab = id; nav.stack = []; render(); },
+  }, icon(id), label)));
+  window.scrollTo(0, keepScroll ? y : 0);
+}
+function go(name, params = {}) { nav.stack.push({ name, params }); render(); }
+function replace(name, params = {}) { nav.stack.pop(); nav.stack.push({ name, params }); render(); }
+function back() { nav.stack.pop(); render(); }
+function home() { nav.tab = 'home'; nav.stack = []; render(); }
+function backBar(label = 'Retour', onclick = back) {
+  return h('button', { class: 'back', onclick }, '‹ ' + label);
+}
+function title(t, lead) { return [h('h1', null, t), lead ? h('p', { class: 'lead' }, rich(lead)) : null]; }
+const prevLabel = () => {
+  const p = nav.stack.length > 1 ? nav.stack[nav.stack.length - 2] : { name: nav.tab };
+  return { home: 'Aujourd’hui', budget: 'Budget', epargne: 'Épargne', investir: 'Investir', reglages: 'Réglages', paiements: 'Mes paiements', impots: 'Impôts', attente: 'En attente', classer: 'Catégories', cat: 'Catégorie', historique: 'Mes paiements', recurrents: 'Récurrents', lecons: 'Leçons', cats: 'Catégories' }[p.name] || 'Retour';
+};
+
+// ---------- calculs du moment ----------
+function taxNow() { return M.taxPlan(ST, thisMonth()); }
+function summary(ym = thisMonth()) { return M.monthSummary(ST, OPS, ym, today()); }
+function snoozed(key) { return ST.snooze[key] && ST.snooze[key] > today(); }
+async function snooze(key, days = 1) { ST.snooze[key] = M.addDays(today(), days); await saveState(); render(); }
+
+// =====================================================================
+// Aujourd'hui
+// =====================================================================
+function todos() {
+  const t = [];
+  const ym = thisMonth();
+  const td = today();
+  const mo = ST.months[ym] || {};
+  if (ST.updateNotice) {
+    t.push({ text: `FinanceL a été mise à jour (version ${ST.updateNotice.to}). Une sauvegarde de tes données a été faite juste avant.`,
+      btn: 'L’exporter dans Fichiers', act: () => exportPreUpdate(), alt: 'Plus tard', altAct: async () => { delete ST.updateNotice; await saveState(); render(); } });
+  }
+  const pend = M.unclassified(OPS);
+  if (pend.length) t.push({ text: `${plural(pend.length, 'paiement attend', 'paiements attendent')} d’être classé${pend.length > 1 ? 's' : ''}.`, btn: pend.length > 1 ? 'Les classer' : 'Le classer', act: () => go('classer') });
+  if (!mo.validated && ST.profile.salary) t.push({ text: `Nouveau mois : voici ta répartition pour ${M.monthName(ym)}.`, btn: 'La voir', act: () => go('repartition') });
+  const recThisMonth = OPS.filter((o) => o.origin === 'recurrent' && o.date.startsWith(ym) && !o.ignored);
+  if (recThisMonth.length && !mo.recChecked) {
+    const names = recThisMonth.slice(0, 3).map((o) => `${o.label || 'paiement'} ${euro(o.cents)}`).join(', ');
+    t.push({ text: `Tes paiements récurrents de ${M.monthName(ym)} sont comptés : ${names}${recThisMonth.length > 3 ? '…' : ''}. Toujours les mêmes montants ?`,
+      btn: 'Oui', act: async () => { ST.months[ym] = { ...mo, recChecked: true }; await saveState(); render(); },
+      alt: 'Modifier', altAct: () => go('recurrents') });
+  }
+  const sum = summary();
+  const fix = M.overspendFix(sum);
+  if (fix && !snoozed('fix:' + fix.over.id)) {
+    if (fix.from) t.push({ text: `${fix.over.name} a dépassé de ${euro(fix.need)}. On les prend sur ${fix.from.name}, où il reste ${euro(fix.from.left)} ?`,
+      btn: 'Oui', act: () => moveQuota(fix.over.id, fix.from.id, fix.need), alt: 'Plus tard', altAct: () => snooze('fix:' + fix.over.id) });
+    else t.push({ text: `${fix.over.name} a dépassé de ${euro(fix.need)}. Ralentis sur cette catégorie jusqu’à la fin du mois.`, btn: 'Voir le budget', act: () => { nav.tab = 'budget'; nav.stack = []; render(); }, alt: 'Compris', altAct: () => snooze('fix:' + fix.over.id, 3) });
+  }
+  for (const d of M.debtReminders(ST, td)) {
+    t.push({ text: `${d.who} te doit ${euro(M.debtLeft(d))} depuis ${M.daysBetween(d.createdAt.slice(0, 10), td)} jours. Pense à lui en parler.`,
+      btn: 'C’est remboursé', act: () => markDebtDone(d), alt: 'Me le rappeler plus tard', altAct: () => snooze('debt:' + d.id, 7) });
+  }
+  const tp = taxNow();
+  const plan = M.savingsPlan(ST, OPS, ym, tp.monthly);
+  if (mo.validated && plan.total > 0 && !mo.saved && !snoozed('save')) {
+    t.push({ text: `Ce mois-ci, mets ${euro(plan.total)} de côté.`, btn: 'Voir le détail', act: () => { nav.tab = 'epargne'; nav.stack = []; render(); }, alt: 'Plus tard', altAct: () => snooze('save', 3) });
+  }
+  const prev = M.addMonths(ym, -1);
+  const started = !ST.profile.startMonth || M.monthsBetween(ST.profile.startMonth, prev) >= 0;
+  if (ST.profile.onboarded && started && !ST.payslips[prev] && !snoozed('slip')) {
+    t.push({ text: `Ta fiche de paie de ${M.monthName(prev)} est arrivée ? Deux chiffres suffisent.`, btn: 'Les saisir', act: () => go('fiche', { ym: prev }), alt: 'Pas encore', altAct: () => snooze('slip', 3) });
+  }
+  const mm = Number(ym.slice(5, 7));
+  if ((mm === 4 || mm === 5) && !snoozed('declare')) t.push({ text: 'C’est le moment de déclarer tes revenus (avril–mai).', btn: 'Comment faire', act: () => go('declarer'), alt: 'C’est fait', altAct: () => snooze('declare', 60) });
+  if (M.weekCheckDue(ST, td)) {
+    const n = M.lastWeekOps(OPS, td).length;
+    t.push({ text: `Point de la semaine : ${plural(n, 'paiement enregistré', 'paiements enregistrés')}. Il en manque ?`, btn: 'Faire le point', act: () => go('paiements') });
+  }
+  if (!ST.backup.last || M.daysBetween(ST.backup.last.slice(0, 10), td) >= 7) {
+    if (!snoozed('backup')) t.push({ text: 'Sauvegarde de la semaine : 1 minute pour ne rien perdre.', btn: 'Sauvegarder maintenant', act: () => doBackup(), alt: 'Plus tard', altAct: () => snooze('backup', 2) });
+  }
+  return t;
+}
+async function moveQuota(toId, fromId, cents) {
+  const ym = thisMonth();
+  const mo = ST.months[ym] = ST.months[ym] || {};
+  mo.adjust = mo.adjust || {};
+  mo.adjust[toId] = (mo.adjust[toId] || 0) + cents;
+  mo.adjust[fromId] = (mo.adjust[fromId] || 0) - cents;
+  await saveState();
+  toast('C’est fait. Le budget est rééquilibré pour ce mois.');
+  render();
+}
+
+S.home = () => {
+  const ym = thisMonth();
+  const sum = summary(ym);
+  const t = todos()[0];
+  const tot = M.debtTotals(ST);
+  const lightTxt = sum.light === 'ok' ? `Tout va bien · ${plural(sum.daysLeft, 'jour restant', 'jours restants')}`
+    : sum.light === 'warn' ? `Attention : ${sum.freeQuota ? Math.round((sum.freeSpent / sum.freeQuota) * 100) : 100} % dépensé`
+      : `Dépassé de ${euro(-sum.reste)}`;
+  return [
+    h('header', { class: 'top' },
+      h('div', null, h('p', { class: 'date' }, longDate(today())), h('h1', null, 'Aujourd’hui')),
+      h('button', { class: 'icon', 'aria-label': 'Réglages', onclick: () => go('reglages') }, icon('gear', 22))),
+    sum.freeQuota > 0
+      ? h('section', { class: 'card' },
+        h('p', { class: 'muted' }, 'Il te reste pour finir le mois'),
+        h('p', { class: 'huge' }, euro(Math.max(0, sum.reste))),
+        statusLine(sum.light, lightTxt),
+        sum.reste > 0 ? h('p', { class: 'muted' }, `Soit environ ${euro(sum.perDay)} par jour pour tes dépenses libres.`) : h('p', { class: 'muted' }, 'Tes dépenses libres du mois sont atteintes. Les obligatoires restent couvertes.'))
+      : h('section', { class: 'card' }, h('h2', null, 'Ton budget n’est pas encore prêt'),
+        h('p', { class: 'muted' }, 'Indique ton salaire et valide ta répartition : l’app saura ce qu’il te reste chaque jour.'),
+        h('button', { onclick: () => go(ST.profile.onboarded ? 'repartition' : 'onb') }, 'Préparer mon budget')),
+    t ? h('section', { class: 'todo' },
+      h('p', { class: 'kicker' }, 'À faire maintenant'),
+      h('p', { class: 't' }, t.text),
+      h('div', { class: 'row', style: 'flex-wrap:wrap' },
+        h('button', { class: 'strong inline', onclick: t.act }, t.btn),
+        t.alt ? h('button', { class: 'link', onclick: t.altAct }, t.alt) : null))
+      : h('section', { class: 'todo' }, h('p', { class: 'kicker' }, 'À faire maintenant'), h('p', { class: 't' }, 'Rien pour l’instant. Profite de ta journée !')),
+    h('label', { class: 'btn secondary', for: 'import-file', role: 'button' }, 'Récupérer mes paiements Apple Pay'),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('ajout', { sens: 'out' }) }, '+ Ajouter un paiement à la main'),
+      h('button', { class: 'link', onclick: () => go('ajout', { sens: 'in' }) }, '+ Ajouter une entrée d’argent'),
+      h('button', { class: 'link', onclick: () => go('paiements') }, 'Mes paiements et le point de la semaine'),
+      h('button', { class: 'link', onclick: () => { nav.tab = 'budget'; nav.stack = []; render(); } }, 'Voir le détail du mois'),
+      tot.open.length ? h('button', { class: 'link', onclick: () => go('attente') },
+        `En attente : ${[tot.owed ? 'on me doit ' + euro(tot.owed) : '', tot.owe ? 'je dois ' + euro(tot.owe) : ''].filter(Boolean).join(' · ')}`) : null),
+  ];
+};
+
+// =====================================================================
+// Récupérer les paiements Apple Pay (fichier du raccourci)
+// =====================================================================
+$('import-file').onchange = async (ev) => {
+  const f = ev.target.files[0];
+  ev.target.value = '';
+  if (!f || !ST) return;
+  try { await importText(await f.text()); } catch (e) { toast('Lecture impossible : ' + (e.message || e)); }
+};
+async function importText(text) {
+  const { entries, rejected } = parseFile(text);
   const known = OPS.filter((o) => o.origin === 'raccourci' || o.origin === 'eclair');
   const fresh = newEntries(entries, known);
   const now = new Date().toISOString();
   const toSave = [];
   for (const e of fresh) {
-    const op = { date: e.date, cents: e.cents, sens: 'out', origin: e.origin, createdAt: now };
-    // Un ajout éclair peut doubler un paiement déjà noté : on demande.
+    // montant négatif = achat remboursé : il réduira la catégorie où on le range
+    const op = { id: uid(), date: e.date, cents: e.cents, sens: 'out', origin: e.origin, createdAt: now };
     if (e.origin === 'eclair') {
-      const near = findNear(visible().concat(toSave.filter((x) => !x.ignored)).filter((o) => (o.sens || 'out') === 'out'), e.date, e.cents);
-      if (near && !confirm(`Ajout éclair de ${euro(e.cents)} le ${frDate(e.date)} : un paiement du même montant existe déjà le ${frDate(near.date)}. C’est un autre paiement ?`)) {
-        op.ignored = true; // gardé caché pour ne pas reposer la question
+      const near = M.findNear(OPS.concat(toSave), e.date, op.cents, 'out', 3);
+      if (near) {
+        const same = await ask('Déjà enregistré ?', `Ajout éclair de ${euro(Math.abs(op.cents), true)} le ${frDate(e.date)} : un paiement du même montant existe déjà le ${frDate(near.date)}. C’est le même ?`,
+          [{ label: 'Oui, c’est le même', value: true }, { label: 'Non, c’en est un autre', value: false, kind: 'secondary' }]);
+        if (same !== false) op.ignored = true; // gardé caché pour ne pas reposer la question
       }
     }
     toSave.push(op);
   }
-  await V.putOps(toSave);
-  const info = {
-    at: now, source, lines: entries.length + rejected.length, valid: entries.length,
-    added: fresh.length, known: entries.length - fresh.length, rejected: rejected.length,
-    shapes: [...shapes].slice(0, 5).map((s) => s.slice(0, 40)),
-    negatives: entries.filter((e) => e.cents < 0).length,
-  };
-  await V.setSecret('lastImport', info);
-  const imports = ((await stats()).imports || 0) + 1;
-  await bumpStats({ imports });
-  await reloadOps();
-  await renderDiag();
+  await saveOps(toSave);
   const added = toSave.filter((o) => !o.ignored).length;
-  let t = `${info.lines} ligne${info.lines > 1 ? 's' : ''} lue${info.lines > 1 ? 's' : ''}. ${added} nouveau${added > 1 ? 'x' : ''} paiement${added > 1 ? 's' : ''}, ${info.known} déjà reçu${info.known > 1 ? 's' : ''}.`;
-  if (toSave.length > added) t += ` ${toSave.length - added} doublon${toSave.length - added > 1 ? 's' : ''} écarté${toSave.length - added > 1 ? 's' : ''}.`;
-  if (rejected.length) t += ` ${rejected.length} ligne${rejected.length > 1 ? 's' : ''} non comprise${rejected.length > 1 ? 's' : ''} : ${rejected.slice(0, 3).join(' | ')}`;
-  msg('import-msg', t, rejected.length ? 'warn' : 'ok');
+  ST.lastImport = { at: now, lines: entries.length + rejected.length, added, known: entries.length - fresh.length, rejected: rejected.length };
+  await saveState();
+  await bumpStats({ imports: ((await stats()).imports || 0) + 1 });
+  if (rejected.length) toast(`${plural(rejected.length, 'ligne non comprise', 'lignes non comprises')} : ${rejected.slice(0, 2).join(' | ')}`);
+  else toast(added ? `${plural(added, 'nouveau paiement', 'nouveaux paiements')}. Les autres étaient déjà là.` : 'Aucun nouveau paiement. Tout était déjà là.');
+  if (added) { nav.stack = [{ name: 'classer', params: {} }]; render(); } else render(true);
 }
-$('import-file').onchange = async (ev) => {
-  const f = ev.target.files[0];
-  if (!f) return;
-  try { await importText(await f.text(), 'fichier'); } catch (e) { msg('import-msg', 'Lecture impossible : ' + (e.message || e), 'bad'); }
-  ev.target.value = '';
-};
-// ---------- ajout manuel ----------
-$('man-go').onclick = async () => {
-  const cents = parseAmount($('man-amount').value);
-  const date = $('man-date').value;
-  const sens = $('man-sens').value;
-  if (!cents || cents <= 0 || !date) return msg('man-msg', 'Indique un montant et une date.', 'warn');
-  const near = findNear(visible().filter((o) => (o.sens || 'out') === sens), date, cents);
-  if (near && !confirm(`Déjà enregistré le ${frDate(near.date)} (${euro(cents)}). C’est un autre ${sens === 'in' ? 'versement' : 'paiement'} ?`)) {
-    return msg('man-msg', 'Rien ajouté : c’était le même.', '');
+
+// =====================================================================
+// Classer une dépense
+// =====================================================================
+S.classer = ({ id }) => {
+  const pend = M.unclassified(OPS);
+  const op = id ? OPS.find((o) => o.id === id) : pend[0];
+  if (!op) {
+    return [backBar(prevLabel()), ...title('Tout est classé'), h('section', { class: 'card center' }, h('p', { class: 'big' }, '✓'), h('p', null, 'Plus aucun paiement à classer.')), h('button', { onclick: home }, 'Revenir à l’accueil')];
   }
-  await V.putOps([{ date, cents, sens, origin: 'manuel', createdAt: new Date().toISOString() }]);
-  $('man-amount').value = '';
-  msg('man-msg', `${sens === 'in' ? 'Entrée' : 'Dépense'} de ${euro(cents)} ajoutée.`, 'ok');
-  await reloadOps();
-};
-
-// ---------- stockage ----------
-async function renderStorage() {
-  const s = await stats();
-  const v = await V.getMeta('vault');
-  const canary = await V.readCanary();
-  const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
-  let est = null;
-  try { est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null; } catch {}
-  const age = v ? daysSince(v.createdAt) : 0;
-  $('st-days').textContent = `Données gardées depuis ${age} jour${age > 1 ? 's' : ''}`;
-  const items = [
-    [canary && !canary.broken ? 'ok' : 'bad', canary && !canary.broken
-      ? `Témoin chiffré relu sans erreur (écrit le ${new Date(canary.at).toLocaleDateString('fr-FR')}).`
-      : 'Témoin chiffré introuvable ou illisible.'],
-    [persisted ? 'ok' : persisted === false ? 'warn' : 'wait', persisted ? 'Stockage persistant accordé par iOS.' : persisted === false ? 'Stockage persistant pas encore accordé.' : 'Stockage persistant : information indisponible.'],
-    [isStandalone() ? 'ok' : 'warn', isStandalone() ? 'Ouverte depuis l’écran d’accueil.' : 'Ouverte dans le navigateur, pas depuis l’icône.'],
-    ['wait', `${s.opens || 0} ouverture${(s.opens || 0) > 1 ? 's' : ''}, dernière le ${new Date(s.lastOpen).toLocaleDateString('fr-FR')}.` + (est ? ` Place utilisée : ${Math.ceil((est.usage || 0) / 1024)} Ko.` : '')],
+  const idx = pend.findIndex((o) => o.id === op.id);
+  const quick = M.quickCats(ST, OPS);
+  const ORIG = { raccourci: 'Apple Pay en magasin', eclair: 'Ajout éclair', manuel: 'Ajouté à la main', recurrent: 'Paiement récurrent' };
+  return [
+    backBar(prevLabel()),
+    ...title(idx >= 0 ? `Paiement ${idx + 1} sur ${pend.length}` : 'Changer de catégorie', 'Choisis sa catégorie. Un toucher suffit.'),
+    h('section', { class: 'card center' },
+      h('p', { class: 'huge' }, euro(Math.abs(op.cents), true)),
+      h('p', { class: 'muted' }, longDate(op.date) + (op.cents < 0 ? ' · remboursement reçu' : '')),
+      h('p', { class: 'small' }, ORIG[op.origin] || '')),
+    h('div', { class: 'grid2' },
+      quick.map((cid) => { const c = M.catById(ST, cid); return h('button', { class: 'catbtn c-' + (c.color || 'grey'), onclick: () => classify(op, cid) }, c.name); }),
+      h('button', { class: 'catbtn c-grey', onclick: () => go('autre', { id: op.id }) }, 'Autre')),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('avance', { id: op.id }) }, 'C’est une avance à me faire rembourser'),
+      h('button', { class: 'link', onclick: () => markTransfer(op) }, 'C’est un virement entre mes comptes'),
+      h('button', { class: 'link', onclick: () => removeOp(op) }, 'Ce n’est pas un paiement : le supprimer')),
+    h('p', { class: 'small' }, 'L’app ne garde que le montant et la date. Le nom du commerçant n’est jamais lu.'),
   ];
-  $('st-checks').replaceChildren(...items.map(checkItem));
-  $('st-persist').hidden = !!persisted || !(navigator.storage && navigator.storage.persist);
-  $('bk-last').textContent = s.lastBackup ? `Dernière sauvegarde : ${new Date(s.lastBackup).toLocaleDateString('fr-FR')}.` : 'Jamais sauvegardé.';
-}
-$('st-persist').onclick = async () => {
-  const r = await navigator.storage.persist();
-  await bumpStats({ persistAsked: new Date().toISOString(), persistResult: r });
-  await renderStorage();
-  await renderDiag();
 };
-function checkItem([kind, text]) {
-  const li = document.createElement('li');
-  const dot = document.createElement('span');
-  dot.className = 'dot ' + kind;
-  dot.setAttribute('aria-hidden', 'true');
-  dot.textContent = kind === 'ok' ? '✓' : kind === 'bad' ? '✕' : kind === 'warn' ? '!' : '·';
-  const t = document.createElement('span');
-  t.textContent = text;
-  li.append(dot, t);
-  return li;
+async function classify(op, catId, note) {
+  const wasNew = !op.cat;
+  op.cat = catId;
+  op.kind = 'depense';
+  if (note !== undefined) op.note = note;
+  await saveOps([op]);
+  const cat = M.catById(ST, catId);
+  if (op.cents > 0 && cat.fam === 'facult' && M.isUnusual(OPS, op)) {
+    const r = await ask('C’était prévu ?', `${euro(op.cents, true)}, c’est plus de 2 fois ta dépense habituelle en ${cat.name}.`,
+      [{ label: 'Oui, c’était prévu', value: 'ok' }, { label: 'Non, c’était un imprévu', value: 'imprevu', kind: 'secondary' }]);
+    if (r === 'imprevu') { op.cat = 'imprevus'; await saveOps([op]); }
+  }
+  const s = summary(op.date.slice(0, 7)).cats.find((c) => c.id === op.cat);
+  if (s && s.fam === 'facult' && s.quota) toast(s.light === 'ok' ? `${s.name} : il reste ${euro(s.left)}` : s.light === 'warn' ? `${s.name} : attention, ${s.pct}\u00a0% du budget` : `${s.name} : dépassé de ${euro(-s.left)}`);
+  else toast(`Rangé dans ${M.catById(ST, op.cat).name}.`);
+  afterClassify(wasNew);
+}
+function afterClassify(wasNew) {
+  // on revient à la liste si on vient de « Préciser » ou d'une fiche
+  while (nav.stack.length && ['autre', 'avance'].includes(current().name)) nav.stack.pop();
+  if (wasNew && M.unclassified(OPS).length) {
+    if (current().name === 'classer') { nav.stack[nav.stack.length - 1].params = {}; render(); } else go('classer');
+  } else if (current().name === 'classer') back(); else render();
+}
+async function markTransfer(op) {
+  op.kind = 'virement'; delete op.cat;
+  const pair = M.findTransferPair(OPS, op);
+  const list = [op];
+  if (pair && pair.kind !== 'virement') { pair.kind = 'virement'; delete pair.cat; list.push(pair); }
+  await saveOps(list);
+  toast('Virement entre tes comptes : ni dépense, ni revenu.');
+  afterClassify(true);
+}
+async function removeOp(op) {
+  const r = await ask('Supprimer ce paiement ?', `${euro(Math.abs(op.cents), true)} du ${frDate(op.date)}. Il ne comptera plus nulle part.`,
+    [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]);
+  if (!r) return;
+  if (op.origin === 'raccourci' || op.origin === 'eclair') { op.ignored = true; await saveOps([op]); } // gardé caché : le fichier ne le recrée pas
+  else await deleteOp(op);
+  if (op.recId) toast('Supprimé. Le paiement récurrent continue les autres mois.'); else toast('Supprimé.');
+  while (nav.stack.length && ['op', 'autre', 'avance'].includes(current().name)) nav.stack.pop();
+  render();
 }
 
-// ---------- sauvegarde ----------
-$('bk-go').onclick = async () => {
-  msg('bk-msg', '');
-  try {
-    const data = await V.makeBackup();
-    const name = `FinanceL-sauvegarde-${today()}.json`;
-    const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file] });
-    } else {
-      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: name });
-      document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+S.autre = ({ id }) => {
+  const op = OPS.find((o) => o.id === id);
+  if (!op) return S.classer({});
+  const quick = M.quickCats(ST, OPS);
+  const others = ST.cats.filter((c) => !quick.includes(c.id) && c.id !== 'autre');
+  const ta = h('textarea', { id: 'note', placeholder: 'Précise la dépense, par exemple « cadeau anniversaire Sami »', maxlength: '80' });
+  const nc = h('input', { type: 'checkbox', id: 'newcat' });
+  return [
+    backBar('Catégories'),
+    ...title('C’était quoi ?', 'Écris quelques mots pour t’en souvenir.'),
+    h('section', { class: 'card center' }, h('p', { class: 'big' }, euro(Math.abs(op.cents), true)), h('p', { class: 'muted' }, longDate(op.date))),
+    h('label', null, 'Précise la dépense', ta),
+    h('label', { class: 'check' }, nc, 'En faire une nouvelle catégorie'),
+    h('button', { onclick: async () => {
+      const note = ta.value.trim().slice(0, 80);
+      if (nc.checked) {
+        if (!note) return toast('Écris d’abord le nom de la catégorie.');
+        const c = { id: 'c-' + uid().slice(0, 8), name: cap(note.slice(0, 30)), fam: 'facult', quota: 0, color: C.COLORS[ST.cats.length % C.COLORS.length] };
+        ST.cats.push(c);
+        await saveState();
+        toast(`Catégorie « ${c.name} » créée. Donne-lui un budget dans l’onglet Budget.`);
+        return classify(op, c.id);
+      }
+      classify(op, 'autre', note || undefined);
+    } }, 'Enregistrer'),
+    others.length ? h('section', { class: 'card' }, h('h3', null, 'Ou range-la dans une autre catégorie'),
+      h('div', { class: 'chips' }, others.map((c) => h('button', { class: 'chip', onclick: () => classify(op, c.id, ta.value.trim() || undefined) }, c.name)))) : null,
+  ];
+};
+
+S.avance = ({ id }) => {
+  const op = OPS.find((o) => o.id === id);
+  if (!op) return S.classer({});
+  const names = [...new Set(ST.debts.map((d) => d.who))].slice(0, 6);
+  const who = h('input', { id: 'who', placeholder: 'Prénom, surnom, ou « mon employeur »', maxlength: '40', autocomplete: 'off' });
+  const days = h('select', { id: 'days' }, [['7', 'Dans une semaine'], ['14', 'Dans 2 semaines'], ['30', 'Dans un mois'], ['0', 'Ne pas me le rappeler']].map(([v, l]) => h('option', { value: v }, l)));
+  days.value = '14';
+  return [
+    backBar('Catégories'),
+    ...title('Une avance', 'Tu as payé pour quelqu’un, ou pour ton employeur. Ça ne comptera pas dans ton budget.'),
+    h('section', { class: 'card center' }, h('p', { class: 'big' }, euro(Math.abs(op.cents), true)), h('p', { class: 'muted' }, longDate(op.date))),
+    h('label', null, 'Qui doit te rembourser ?', who),
+    names.length ? h('div', { class: 'chips' }, names.map((n) => h('button', { class: 'chip', onclick: () => { who.value = n; } }, n))) : null,
+    h('label', null, 'Te le rappeler', days),
+    h('button', { onclick: async () => {
+      const name = who.value.trim();
+      if (!name) return toast('Indique qui doit te rembourser.');
+      op.kind = 'avance'; delete op.cat;
+      ST.debts.push({ id: uid(), dir: 'owed', who: name, cents: Math.abs(op.cents), paid: 0, createdAt: new Date().toISOString(), remindDays: Number(days.value) || null, opId: op.id, done: false, why: 'avance' });
+      await saveOps([op]); await saveState();
+      toast(`Noté : ${name} te doit ${euro(Math.abs(op.cents), true)}.`);
+      afterClassify(true);
+    } }, 'Enregistrer'),
+  ];
+};
+
+// =====================================================================
+// Ajouter à la main (dépense ou entrée d'argent)
+// =====================================================================
+S.ajout = ({ sens = 'out' }) => {
+  const isIn = sens === 'in';
+  const owed = ST.debts.filter((d) => !d.done && d.dir === 'owed');
+  const kinds = [['salaire', 'Salaire'], ['virement', 'Virement reçu'], ...(owed.length ? [['rembourse', 'Quelqu’un me rembourse']] : []), ['emprunt', 'On me prête de l’argent'], ['autre', 'Autre entrée']];
+  let kind = 'salaire';
+  const chips = h('div', { class: 'chips' });
+  const drawChips = () => chips.replaceChildren(...kinds.map(([k, l]) => h('button', { class: 'chip' + (k === kind ? ' on' : ''), 'aria-pressed': String(k === kind), onclick: () => { kind = k; drawChips(); debtBox.hidden = k !== 'rembourse'; } }, l)));
+  drawChips();
+  const debtSel = h('select', { id: 'debt' }, owed.map((d) => h('option', { value: d.id }, `${d.who} · ${euro(M.debtLeft(d))}`)));
+  const debtBox = h('label', { hidden: true }, 'Qui te rembourse ?', debtSel);
+  const amt = h('input', { class: 'amount', id: 'amt', inputmode: 'decimal', placeholder: '0 €', 'aria-label': 'Montant en euros', autocomplete: 'off' });
+  const date = h('input', { type: 'date', id: 'date', value: today(), max: today() });
+  return [
+    backBar(prevLabel()),
+    ...title(isIn ? 'Une entrée d’argent' : 'Un paiement à la main', isIn ? 'Salaire, virement reçu, remboursement : tout ce qui arrive sur un de tes comptes.' : 'Achat en ligne, virement, espèces, oubli : l’app vérifie que ce n’est pas un doublon.'),
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Sens' },
+      h('button', { class: !isIn ? 'on' : '', 'aria-pressed': String(!isIn), onclick: () => replace('ajout', { sens: 'out' }) }, 'Dépense'),
+      h('button', { class: isIn ? 'on' : '', 'aria-pressed': String(isIn), onclick: () => replace('ajout', { sens: 'in' }) }, 'Entrée d’argent')),
+    amt,
+    h('label', null, 'Date', date),
+    isIn ? h('div', null, h('p', { class: 'muted', style: 'margin-bottom:8px' }, 'C’est quoi ?'), chips) : null,
+    isIn ? debtBox : null,
+    h('button', { onclick: () => (isIn ? addIncome(amt, date, kind, debtSel) : addExpense(amt, date)) }, 'Ajouter'),
+  ];
+};
+async function addExpense(amtEl, dateEl) {
+  const cents = parseAmount(amtEl.value || '');
+  const date = dateEl.value;
+  if (!cents || cents <= 0 || !date) return toast('Indique un montant et une date.');
+  const near = M.findNear(OPS, date, cents, 'out', 3);
+  if (near) {
+    const same = await ask('Déjà enregistré ?', `Un paiement de ${euro(cents, true)} est déjà enregistré le ${frDate(near.date)}. C’est le même ?`,
+      [{ label: 'Oui, c’est le même', value: true }, { label: 'Non, c’en est un autre', value: false, kind: 'secondary' }]);
+    if (same !== false) { toast('Rien ajouté : c’était le même.'); return back(); }
+  }
+  const op = { id: uid(), date, cents, sens: 'out', origin: 'manuel', createdAt: new Date().toISOString() };
+  await saveOps([op]);
+  replace('classer', { id: op.id });
+}
+async function addIncome(amtEl, dateEl, kind, debtSel) {
+  const cents = parseAmount(amtEl.value || '');
+  const date = dateEl.value;
+  if (!cents || cents <= 0 || !date) return toast('Indique un montant et une date.');
+  const near = M.findNear(OPS, date, cents, 'in', 3);
+  if (near) {
+    const same = await ask('Déjà enregistré ?', `Une entrée de ${euro(cents, true)} est déjà enregistrée le ${frDate(near.date)}. C’est la même ?`,
+      [{ label: 'Oui, c’est la même', value: true }, { label: 'Non, c’en est une autre', value: false, kind: 'secondary' }]);
+    if (same !== false) { toast('Rien ajouté : c’était la même.'); return back(); }
+  }
+  const op = { id: uid(), date, cents, sens: 'in', origin: 'manuel', createdAt: new Date().toISOString(), kind: 'revenu', income: kind };
+  const list = [op];
+  if (kind === 'rembourse') {
+    op.kind = 'rembourse';
+    const d = ST.debts.find((x) => x.id === debtSel.value);
+    if (d) { op.debtId = d.id; payDebt(d.id, cents); toast(d.done ? `${d.who} t’a tout remboursé.` : `Il reste ${euro(M.debtLeft(d))} à récupérer de ${d.who}.`); }
+  } else if (kind === 'emprunt') {
+    op.kind = 'emprunt';
+    await saveOps(list); await saveState();
+    return replace('detteNew', { dir: 'owe', cents, opId: op.id });
+  } else {
+    const pair = M.findTransferPair(OPS, op);
+    if (pair) {
+      const r = await ask('Virement entre tes comptes ?', `Une sortie de ${euro(cents, true)} le ${frDate(pair.date)} correspond. Si c’est toi qui as viré d’un compte à l’autre, ce n’est ni une dépense ni un revenu.`,
+        [{ label: 'Oui, entre mes comptes', value: true }, { label: 'Non', value: false, kind: 'secondary' }]);
+      if (r) { op.kind = 'virement'; pair.kind = 'virement'; delete pair.cat; list.push(pair); }
     }
-    await bumpStats({ lastBackup: new Date().toISOString() });
-    msg('bk-msg', 'Sauvegarde prête. Choisis « Enregistrer dans Fichiers ».', 'ok');
-    renderStorage();
-  } catch (e) {
-    if (e.name !== 'AbortError') msg('bk-msg', 'Sauvegarde impossible : ' + (e.message || e), 'bad');
+    if (op.kind === 'revenu') toast(`Entrée de ${euro(cents, true)} ajoutée.`); else toast('Virement entre tes comptes noté.');
+    if (kind === 'salaire' && op.kind === 'revenu' && ST.profile.salary && Math.abs(cents - ST.profile.salary) > ST.profile.salary * 0.1) {
+      await saveOps(list); await saveState();
+      const r = await ask('Ton salaire a changé ?', `Tu avais indiqué ${euro(ST.profile.salary)} par mois. On refait ta répartition avec ${euro(cents)} ?`,
+        [{ label: 'Oui, mettre à jour', value: true }, { label: 'Non, c’est exceptionnel', value: false, kind: 'secondary' }]);
+      if (r) { ST.profile.salary = cents; await saveState(); return replace('repartition'); }
+      return back();
+    }
   }
+  await saveOps(list); await saveState();
+  back();
+}
+
+// =====================================================================
+// Mes paiements, point de la semaine, historique, récurrents
+// =====================================================================
+S.paiements = () => {
+  const li = ST.lastImport;
+  const week = M.lastWeekOps(OPS, today());
+  const pend = M.unclassified(OPS).length;
+  return [
+    backBar(prevLabel()),
+    ...title('Mes paiements', 'Ton raccourci Apple Pay note le montant et la date de chaque paiement en magasin. L’ajout éclair note tes achats en ligne.'),
+    h('label', { class: 'btn', for: 'import-file', role: 'button' }, 'Récupérer mes paiements Apple Pay'),
+    li ? h('section', { class: 'card' },
+      h('p', { class: 'small' }, `Fichier du raccourci · lu le ${new Date(li.at).toLocaleDateString('fr-FR')}`),
+      h('h2', null, li.added ? plural(li.added, 'nouveau paiement', 'nouveaux paiements') : 'Aucun nouveau paiement'),
+      h('p', { class: 'muted' }, 'Seuls la date et le montant arrivent dans l’app. Les paiements déjà récupérés sont ignorés.'),
+      pend ? h('button', { class: 'strong inline', onclick: () => go('classer') }, `Classer (${pend})`) : null) : null,
+    h('section', { class: 'card' },
+      h('h2', null, `Point de la semaine : ${plural(week.length, 'paiement enregistré', 'paiements enregistrés')}. Il en manque ?`),
+      h('p', { class: 'muted' }, 'Compare avec l’app de ta banque (tes deux comptes), puis ajoute un virement, un prélèvement ou des espèces.'),
+      week.length ? h('ul', { class: 'list' }, week.slice(0, 20).map((o) => item(frDate(o.date), catLabel(o), euro(o.cents, true), () => go('op', { id: o.id })))) : null,
+      h('button', { class: 'secondary', onclick: () => go('ajout', { sens: 'out' }) }, 'Ajouter à la main'),
+      h('button', { onclick: async () => { ST.week.lastCheck = today(); await saveState(); toast('Merci ! Rendez-vous dans une semaine.'); back(); } }, 'Tout y est')),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('recurrents') }, 'Mes paiements récurrents (loyer, abonnements)'),
+      h('button', { class: 'link', onclick: () => go('historique', { ym: thisMonth() }) }, 'Tous mes paiements'),
+      h('a', { class: 'link', href: 'guide.html' }, 'Installer le raccourci Apple Pay et l’ajout éclair')),
+  ];
+};
+function catLabel(o) {
+  if (o.kind === 'virement') return 'Virement entre mes comptes';
+  if (o.kind === 'avance') { const d = ST.debts.find((x) => x.opId === o.id); return 'Avance' + (d ? ' · ' + d.who : ''); }
+  if (o.kind === 'rembourse') return 'Remboursement reçu';
+  if (o.kind === 'emprunt') return 'Argent emprunté';
+  if (o.sens === 'in') return { salaire: 'Salaire', virement: 'Virement reçu', autre: 'Entrée d’argent' }[o.income] || 'Entrée d’argent';
+  if (o.ignored) return 'Doublon écarté';
+  if (!o.cat) return 'À classer';
+  const c = M.catById(ST, o.cat);
+  return (c ? c.name : 'Autre') + (o.note ? ' · ' + o.note : '');
+}
+S.historique = ({ ym = thisMonth() }) => {
+  const list = M.live(OPS).filter((o) => o.date.startsWith(ym)).sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const nav2 = (n) => { nav.stack[nav.stack.length - 1].params = { ym: M.addMonths(ym, n) }; render(); };
+  return [
+    backBar(prevLabel()),
+    h('div', { class: 'between' },
+      h('button', { class: 'icon', 'aria-label': 'Mois précédent', onclick: () => nav2(-1) }, '‹'),
+      h('h1', { style: 'text-align:center' }, cap(M.monthName(ym, true))),
+      h('button', { class: 'icon', 'aria-label': 'Mois suivant', onclick: () => nav2(1), disabled: ym >= thisMonth() }, '›')),
+    list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map((o) => item(catLabel(o), longDate(o.date), (o.sens === 'in' ? '+ ' : '') + euro(Math.abs(o.cents), true), () => go('op', { id: o.id })))))
+      : h('p', { class: 'muted' }, 'Aucun paiement ce mois-ci.'),
+  ];
+};
+S.op = ({ id }) => {
+  const o = OPS.find((x) => x.id === id);
+  if (!o) return [backBar(prevLabel()), h('p', null, 'Ce paiement n’existe plus.')];
+  const ORIG = { raccourci: 'Apple Pay en magasin (raccourci)', eclair: 'Ajout éclair', manuel: 'Ajouté à la main', recurrent: 'Paiement récurrent' };
+  return [
+    backBar(prevLabel()),
+    ...title(o.sens === 'in' ? 'Entrée d’argent' : 'Paiement'),
+    h('section', { class: 'card center' },
+      h('p', { class: 'huge' + (o.sens === 'in' ? ' in' : '') }, (o.sens === 'in' ? '+ ' : '') + euro(Math.abs(o.cents), true)),
+      h('p', { class: 'muted' }, longDate(o.date)),
+      h('p', null, catLabel(o)),
+      h('p', { class: 'small' }, ORIG[o.origin] || '')),
+    o.sens === 'out' ? h('button', { onclick: () => go('classer', { id: o.id }) }, o.cat || o.kind ? 'Changer de catégorie' : 'Classer') : null,
+    o.kind && o.kind !== 'depense' && o.sens === 'out' ? h('button', { class: 'secondary', onclick: async () => {
+      if (o.kind === 'avance') ST.debts = ST.debts.filter((d) => d.opId !== o.id);
+      o.kind = 'depense'; await saveOps([o]); await saveState(); replace('classer', { id: o.id });
+    } }, 'Ce n’est pas un virement ni une avance') : null,
+    o.origin === 'manuel' ? h('button', { class: 'secondary', onclick: async () => {
+      const c = await askAmount('Nouveau montant', null, (Math.abs(o.cents) / 100).toLocaleString('fr-FR'));
+      if (c) { o.cents = o.cents < 0 ? -c : c; await saveOps([o]); render(); }
+    } }, 'Corriger le montant') : null,
+    h('button', { class: 'danger', onclick: () => removeOp(o) }, 'Supprimer'),
+  ];
 };
 
-// ---------- bilan ----------
-async function diagData() {
+S.recurrents = () => [
+  backBar(prevLabel()),
+  ...title('Paiements récurrents', 'Loyer, abonnements, assurances : définis-les une fois, l’app les ajoute seule chaque mois, déjà classés.'),
+  ST.recurrents.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, ST.recurrents.map((r) =>
+    item(r.label + (r.active ? '' : ' (arrêté)'), `Le ${r.day} du mois · ${(M.catById(ST, r.cat) || {}).name || ''}`, euro(r.cents), () => go('recEdit', { id: r.id })))))
+    : h('p', { class: 'muted' }, 'Aucun pour l’instant.'),
+  h('button', { onclick: () => go('recEdit', {}) }, '+ Ajouter un paiement récurrent'),
+  h('p', { class: 'small' }, 'Les entrées d’argent (salaire, virements reçus) se saisissent toujours à la main.'),
+];
+S.recEdit = ({ id }) => {
+  const r = ST.recurrents.find((x) => x.id === id) || { label: '', cents: 0, day: 5, cat: 'loyer', active: true };
+  const lab = h('input', { id: 'rl', value: r.label, placeholder: 'Loyer, téléphone, salle de sport…', maxlength: '40' });
+  const day = h('input', { id: 'rd', type: 'number', min: '1', max: '31', inputmode: 'numeric', value: String(r.day) });
+  const cat = h('select', { id: 'rc' }, ST.cats.filter((c) => c.fam !== 'imprevu').map((c) => h('option', { value: c.id }, `${c.name} (${C.FAMILIES[c.fam].name.toLowerCase()})`)));
+  cat.value = r.cat;
+  return [
+    backBar(prevLabel()),
+    ...title(id ? 'Modifier' : 'Nouveau paiement récurrent'),
+    h('label', null, 'Nom', lab),
+    h('label', null, 'Montant par mois (€)', amountInput('ra', r.cents)),
+    h('label', null, 'Jour du mois', day),
+    h('label', null, 'Catégorie', cat),
+    h('button', { onclick: async () => {
+      const cents = readAmount('ra');
+      const d = Math.min(31, Math.max(1, Number(day.value) || 1));
+      if (!lab.value.trim() || !cents) return toast('Indique un nom et un montant.');
+      const isNew = !id;
+      Object.assign(r, { label: lab.value.trim(), cents, day: d, cat: cat.value });
+      if (isNew) { r.id = uid(); r.since = thisMonth(); ST.recurrents.push(r); }
+      // un récurrent obligatoire fixe le montant attendu de sa catégorie
+      const c = M.catById(ST, r.cat);
+      if (c && c.fam === 'oblig') c.quota = Math.max(c.quota || 0, M.recMonthly(ST, c.id));
+      await saveState();
+      await applyRecurrents();
+      toast(isNew ? 'Ajouté. Il sera compté chaque mois.' : 'Modifié.');
+      back();
+    } }, 'Enregistrer'),
+    id ? h('button', { class: 'secondary', onclick: async () => { r.active = !r.active; await saveState(); render(); } }, r.active ? 'Arrêter ce paiement' : 'Le reprendre') : null,
+    id ? h('button', { class: 'danger', onclick: async () => {
+      if (!(await ask('Supprimer ?', 'Les paiements déjà comptés restent. Il ne sera plus ajouté les prochains mois.', [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
+      ST.recurrents = ST.recurrents.filter((x) => x.id !== id); await saveState(); back();
+    } }, 'Supprimer') : null,
+  ];
+};
+
+// =====================================================================
+// Budget du mois
+// =====================================================================
+let budgetYm = null;
+S.budget = () => {
+  const ym = budgetYm && budgetYm < thisMonth() ? budgetYm : thisMonth();
+  const sum = summary(ym);
+  const isNow = ym === thisMonth();
+  const setYm = (n) => { budgetYm = M.addMonths(ym, n); render(true); };
+  const fix = isNow ? M.overspendFix(sum) : null;
+  const statusTxt = (c) => c.quota === 0 && c.spent > 0 ? `Pas de budget prévu · ${euro(c.spent)}` : c.light === 'ok' ? `Il reste ${euro(c.left)}` : c.light === 'warn' ? `Attention : ${c.pct}\u00a0%` : `Dépassé de ${euro(-c.left)}`;
+  const taken = (ST.months[ym] || {}).imprevuTaken || 0;
+  return [
+    h('header', { class: 'top' },
+      h('div', null, h('p', { class: 'date' }, cap(M.monthName(ym, ym.slice(0, 4) !== today().slice(0, 4)))), h('h1', null, 'Budget du mois')),
+      h('div', { class: 'row', style: 'flex:0 0 auto' },
+        h('button', { class: 'icon', 'aria-label': 'Mois précédent', onclick: () => setYm(-1) }, '‹'),
+        h('button', { class: 'icon', 'aria-label': 'Mois suivant', disabled: isNow, onclick: () => setYm(1) }, '›'))),
+    h('p', { class: 'lead' }, 'Tes dépenses libres. Loyer et factures sont déjà comptés.'),
+    sum.freeQuota === 0 ? h('section', { class: 'card' }, h('p', null, 'Aucun montant prévu pour l’instant.'), h('button', { onclick: () => go('repartition') }, 'Préparer ma répartition')) : null,
+    h('section', { class: 'card', style: 'padding-top:8px;padding-bottom:8px' }, sum.free.filter((c) => c.quota || c.spent).map((c, i) => h('button', {
+      class: 'budrow', style: i ? 'border-top:1px solid var(--line)' : '', onclick: () => go('cat', { id: c.id, ym }),
+    }, h('div', { class: 'between' }, h('strong', null, c.name), h('span', { class: 'amt' }, `${euro(c.spent)} / ${euro(c.quota)}`)),
+    bar(c.spent, c.quota, c.light === 'ok' ? '' : c.light), h('span', { class: 'status ' + c.light, style: 'font-weight:500;font-size:14px' }, statusTxt(c))))),
+    sum.pending ? h('button', { class: 'secondary', onclick: () => go('classer') }, `À classer : ${euro(sum.pending, true)}`) : null,
+    fix ? h('section', { class: 'todo' },
+      h('p', { class: 't' }, fix.from ? `${fix.over.name} a dépassé de ${euro(fix.need)}. On les prend sur ${fix.from.name}, où il reste ${euro(fix.from.left)} ?` : `${fix.over.name} a dépassé de ${euro(fix.need)}.`),
+      fix.from ? h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => moveQuota(fix.over.id, fix.from.id, fix.need) }, 'Oui'),
+        h('button', { class: 'link', onclick: () => snooze('fix:' + fix.over.id) }, 'Plus tard')) : null) : null,
+    h('details', { class: 'card' }, h('summary', null, `Obligatoires : ${euro(sum.obligSpent)} passés sur ${euro(sum.obligQuota)}`),
+      h('ul', { class: 'list' }, sum.oblig.filter((c) => c.quota || c.spent).map((c) => item(c.name, c.spent < c.quota && isNow ? 'Pas encore tout passé' : null, `${euro(c.spent)} / ${euro(c.quota)}`, () => go('cat', { id: c.id, ym }))))),
+    h('details', { class: 'card' }, h('summary', null, 'Dépenses de saison'),
+      h('p', { class: 'muted' }, C.FAMILIES.saison.help),
+      h('ul', { class: 'list' }, sum.saison.map((c) => { const pot = M.seasonPot(ST, OPS, c, today()); return item(c.name, `${euro(c.quota)} mis de côté par mois`, `${euro(pot.left)} dispo`, () => go('cat', { id: c.id, ym })); }))),
+    h('details', { class: 'card' }, h('summary', null, `Imprévus : ${euro(sum.imprevuSpent)} ce mois-ci`),
+      h('p', { class: 'muted' }, rich('Santé, réparation, amende : ils sont payés par ton [coussin pour imprévus], qui se remplit ensuite.')),
+      h('ul', { class: 'list' }, sum.imprevu.map((c) => item(c.name, null, euro(c.spent), () => go('cat', { id: c.id, ym })))),
+      sum.imprevuSpent > taken ? h('button', { class: 'secondary', onclick: async () => {
+        const e = M.env(ST, 'coussin'); const amt = sum.imprevuSpent - taken;
+        e.saved = Math.max(0, e.saved - amt);
+        ST.months[ym] = { ...(ST.months[ym] || {}), imprevuTaken: sum.imprevuSpent };
+        await saveState(); toast(`${euro(amt)} pris sur ton coussin. Il se remplira avec ton épargne des prochains mois.`); render(true);
+      } }, `Les prendre sur mon coussin (${euro(sum.imprevuSpent - taken)})`) : null),
+    h('section', { class: 'card' }, h('div', { class: 'between' }, h('h3', null, 'Entrées d’argent du mois'), h('span', { class: 'amt in' }, euro(sum.income))),
+      h('button', { class: 'link', onclick: () => go('ajout', { sens: 'in' }) }, '+ Ajouter une entrée d’argent')),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('repartition') }, 'Changer ma répartition'),
+      h('button', { class: 'link', onclick: () => go('historique', { ym }) }, 'Tous les paiements du mois'),
+      h('button', { class: 'link', onclick: () => go('cats') }, 'Mes catégories')),
+  ];
+};
+S.cat = ({ id, ym = thisMonth() }) => {
+  const c = M.catById(ST, id);
+  if (!c) return [backBar(prevLabel()), h('p', null, 'Catégorie supprimée.')];
+  const s = summary(ym).cats.find((x) => x.id === id);
+  const list = M.live(OPS).filter((o) => M.isExpense(o) && o.cat === id && o.date.startsWith(ym)).sort((a, b) => b.date.localeCompare(a.date));
+  return [
+    backBar(prevLabel()),
+    ...title(c.name, C.FAMILIES[c.fam].help),
+    h('section', { class: 'card' },
+      h('div', { class: 'between' }, h('span', { class: 'muted' }, cap(M.monthName(ym))), h('span', { class: 'amt' }, `${euro(s.spent)} / ${euro(s.quota)}`)),
+      c.fam !== 'imprevu' ? bar(s.spent, s.quota, s.light === 'ok' ? '' : s.light) : null,
+      c.fam !== 'imprevu' ? h('button', { class: 'secondary', onclick: async () => {
+        const v = await askAmount(c.fam === 'saison' ? 'Montant mis de côté par mois' : 'Budget par mois', c.fam === 'oblig' ? 'Le montant attendu chaque mois.' : 'Il s’appliquera dès ce mois-ci.', c.quota ? (c.quota / 100).toLocaleString('fr-FR') : '');
+        if (v) { c.quota = v; await saveState(); render(true); }
+      } }, 'Changer le montant par mois') : null),
+    list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map((o) => item(longDate(o.date), o.note || null, euro(o.cents, true), () => go('op', { id: o.id })))))
+      : h('p', { class: 'muted' }, 'Aucune dépense ce mois-ci.'),
+    h('button', { class: 'link', onclick: () => go('catEdit', { id }) }, 'Renommer ou supprimer la catégorie'),
+  ];
+};
+S.cats = () => [
+  backBar(prevLabel()),
+  ...title('Mes catégories', 'L’app en propose 12 pour rester lisible. Tu peux en créer d’autres.'),
+  Object.entries(C.FAMILIES).map(([fam, f]) => h('section', { class: 'card' }, h('h3', null, f.name), h('p', { class: 'small' }, f.help),
+    h('ul', { class: 'list' }, ST.cats.filter((c) => c.fam === fam).map((c) => item(c.name, null, fam === 'imprevu' ? null : euro(c.quota || 0) + '/mois', () => go('catEdit', { id: c.id })))))),
+  h('button', { onclick: () => go('catEdit', {}) }, '+ Nouvelle catégorie'),
+];
+S.catEdit = ({ id }) => {
+  const c = M.catById(ST, id) || { name: '', fam: 'facult', quota: 0, color: C.COLORS[ST.cats.length % C.COLORS.length] };
+  const name = h('input', { id: 'cn', value: c.name, maxlength: '30' });
+  const fam = h('select', { id: 'cf' }, Object.entries(C.FAMILIES).map(([k, f]) => h('option', { value: k }, f.name)));
+  fam.value = c.fam;
+  const used = id ? OPS.filter((o) => o.cat === id).length : 0;
+  return [
+    backBar(prevLabel()),
+    ...title(id ? 'Modifier la catégorie' : 'Nouvelle catégorie'),
+    h('label', null, 'Nom', name),
+    h('label', null, 'Famille', fam),
+    h('label', null, 'Montant par mois (€)', amountInput('cq', c.quota)),
+    h('button', { onclick: async () => {
+      if (!name.value.trim()) return toast('Donne un nom.');
+      Object.assign(c, { name: name.value.trim(), fam: fam.value, quota: readAmount('cq') || 0 });
+      if (!id) { c.id = 'c-' + uid().slice(0, 8); ST.cats.push(c); }
+      await saveState(); toast('Enregistré.'); back();
+    } }, 'Enregistrer'),
+    id && id !== 'autre' ? h('button', { class: 'danger', onclick: async () => {
+      if (!(await ask('Supprimer la catégorie ?', used ? `Ses ${used} paiements passeront dans « Autre ».` : null, [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
+      const moved = OPS.filter((o) => o.cat === id).map((o) => ({ ...o, cat: 'autre' }));
+      if (moved.length) await saveOps(moved);
+      ST.cats = ST.cats.filter((x) => x.id !== id);
+      for (const r of ST.recurrents) if (r.cat === id) r.cat = 'autre';
+      await saveState(); nav.stack = nav.stack.filter((s) => !(s.name === 'cat' && s.params.id === id)); back();
+    } }, 'Supprimer') : null,
+  ];
+};
+
+// ---------- répartition ----------
+S.repartition = () => {
+  const ym = thisMonth();
+  const tp = taxNow();
+  const split = M.proposeSplit(ST, OPS, ym, tp.monthly);
+  const lines = [
+    ['Obligatoires', split.oblig, 'loyer, factures, prêts'],
+    ['Impôts', split.taxMonthly, 'le solde de septembre'],
+    ['Dépenses de saison', split.saison, 'cadeaux, vacances'],
+    ['Épargne', split.savings, 'coussin, projets, investir'],
+    ['Dépenses libres', split.free, 'courses, sorties, transport…'],
+  ];
+  const free = ST.cats.filter((c) => c.fam === 'facult');
+  const left = split.salary - lines.reduce((s, l) => s + l[1], 0);
+  return [
+    backBar(prevLabel()),
+    ...title(`Ta répartition de ${M.monthName(ym)}`, split.basedOnHabits ? 'Calculée sur tes dépenses des 2 derniers mois.' : 'Point de départ : 50 % pour l’obligatoire, 30 % pour le libre, 20 % pour l’épargne. Elle s’ajustera à tes vraies dépenses après 2 mois.'),
+    h('section', { class: 'card' },
+      h('div', { class: 'between' }, h('span', { class: 'muted' }, 'Ton salaire net par mois'), h('button', { class: 'link', onclick: async () => {
+        const v = await askAmount('Ton salaire net par mois', 'Le montant qui arrive sur ton compte (après impôt prélevé).', ST.profile.salary ? (ST.profile.salary / 100).toLocaleString('fr-FR') : '');
+        if (v) { ST.profile.salary = v; await saveState(); render(true); }
+      } }, split.salary ? euro(split.salary) : 'Indiquer')),
+      h('ul', { class: 'list' }, lines.map(([l, v, sub]) => item(l, sub, euro(v)))),
+      left > 0 ? h('p', { class: 'small' }, `Il reste ${euro(left)} non attribués : ils restent sur ton compte, en marge de sécurité.`) : null),
+    h('details', { class: 'card' }, h('summary', null, 'Détail des dépenses libres'),
+      h('ul', { class: 'list' }, free.map((c) => item(c.name, null, euro(split.quotas[c.id] || 0))))),
+    split.salary ? h('button', { onclick: async () => {
+      M.applySplit(ST, split, ym);
+      await saveState(); toast('Répartition validée pour ' + M.monthName(ym) + '.');
+      if (current().name === 'repartition') back();
+    } }, 'C’est bon') : h('p', { class: 'muted' }, 'Indique d’abord ton salaire.'),
+    h('button', { class: 'link', onclick: () => go('cats') }, 'Je corrige les montants catégorie par catégorie'),
+  ];
+};
+
+// =====================================================================
+// En attente : avances et prêts
+// =====================================================================
+async function markDebtDone(d) {
+  d.done = true; d.doneAt = today(); d.paid = d.cents;
+  for (const r of ST.recurrents) if (r.debtId === d.id) r.active = false;
+  await saveState();
+  toast(d.dir === 'owed' ? `${d.who} t’a remboursé. Bravo !` : `Plus rien à rendre à ${d.who}.`);
+  render(true);
+}
+S.attente = () => {
+  const tot = M.debtTotals(ST);
+  const sect = (dir, label) => {
+    const list = tot.open.filter((d) => d.dir === dir);
+    return h('section', { class: 'card' },
+      h('div', { class: 'between' }, h('h2', null, label), h('span', { class: 'amt' }, euro(dir === 'owed' ? tot.owed : tot.owe))),
+      list.length ? h('ul', { class: 'list' }, list.map((d) => h('li', { style: 'padding:10px 0;display:flex;flex-direction:column;gap:8px' },
+        h('div', { class: 'between' }, h('span', null, h('strong', null, d.who), h('span', { class: 'sub small', style: 'display:block' }, (d.why === 'avance' ? 'Avance du ' : 'Depuis le ') + new Date(d.createdAt).toLocaleDateString('fr-FR') + (d.monthly ? ` · ${euro(d.monthly)}/mois` : ''))), h('span', { class: 'amt' }, euro(M.debtLeft(d)))),
+        h('div', { class: 'row', style: 'flex-wrap:wrap' },
+          h('button', { class: 'strong inline', onclick: () => (dir === 'owed' ? markDebtDone(d) : repayPart(d)) }, dir === 'owed' ? 'Marquer remboursé' : 'J’ai remboursé'),
+          dir === 'owed' ? h('button', { class: 'link', onclick: () => partReceived(d) }, 'Une partie seulement') : null))))
+        : h('p', { class: 'muted' }, 'Rien en attente.'));
+  };
+  const done = ST.debts.filter((d) => d.done).slice(-5).reverse();
+  return [
+    backBar(prevLabel()),
+    ...title('En attente', 'L’argent prêté, avancé ou emprunté. Il ne compte pas dans ton budget.'),
+    sect('owed', 'On me doit'),
+    sect('owe', 'Je dois'),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('detteNew', { dir: 'owed' }) }, '+ J’ai prêté de l’argent'),
+      h('button', { class: 'link', onclick: () => go('detteNew', { dir: 'owe' }) }, '+ On m’a prêté de l’argent')),
+    done.length ? h('details', { class: 'card' }, h('summary', null, 'Déjà réglés'), h('ul', { class: 'list' }, done.map((d) => item(d.who, d.dir === 'owed' ? 'm’a remboursé' : 'remboursé', euro(d.cents))))) : null,
+    h('p', { class: 'small' }, 'Quand quelqu’un te rembourse par virement, ajoute l’entrée d’argent et choisis « Quelqu’un me rembourse » : la ligne disparaît d’ici.'),
+  ];
+};
+async function partReceived(d) {
+  const c = await askAmount(`Combien ${d.who} t’a rendu ?`, `Il restait ${euro(M.debtLeft(d))}.`);
+  if (!c) return;
+  payDebt(d.id, c); await saveState(); render(true);
+}
+async function repayPart(d) {
+  const c = await askAmount(`Combien as-tu rendu à ${d.who} ?`, `Il restait ${euro(M.debtLeft(d))}. Ce sera compté comme dépense obligatoire.`, d.monthly ? (d.monthly / 100).toLocaleString('fr-FR') : '');
+  if (!c) return;
+  M.ensureLoanCat(ST);
+  await saveOps([{ id: uid(), date: today(), cents: c, sens: 'out', origin: 'manuel', kind: 'depense', cat: 'pret-remb', note: 'Remboursement ' + d.who, createdAt: new Date().toISOString() }]);
+  payDebt(d.id, c); await saveState(); toast(d.done ? `Tout est rendu à ${d.who}.` : `Il reste ${euro(M.debtLeft(d))} à rendre.`); render(true);
+}
+S.detteNew = ({ dir, cents, opId }) => {
+  const owed = dir === 'owed';
+  const who = h('input', { id: 'who', placeholder: 'Prénom ou surnom', maxlength: '40', autocomplete: 'off' });
+  const days = h('select', { id: 'days' }, [['7', 'Dans une semaine'], ['14', 'Dans 2 semaines'], ['30', 'Dans un mois'], ['0', 'Ne pas me le rappeler']].map(([v, l]) => h('option', { value: v }, l)));
+  days.value = '14';
+  const day = h('input', { id: 'dd', type: 'number', min: '1', max: '28', inputmode: 'numeric', value: '5' });
+  return [
+    backBar(prevLabel()),
+    ...title(owed ? 'J’ai prêté de l’argent' : 'On m’a prêté de l’argent', owed ? 'Pour savoir qui te doit quoi, avec un rappel doux.' : 'Le remboursement deviendra une dépense obligatoire tant qu’il court.'),
+    h('label', null, owed ? 'À qui ?' : 'Qui t’a prêté ?', who),
+    h('label', null, 'Combien (€) ?', amountInput('dc', cents)),
+    owed ? h('label', null, 'Te le rappeler', days) : h('label', null, 'Je rembourse chaque mois (€, facultatif)', amountInput('dm', 0)),
+    owed ? null : h('label', null, 'Le … du mois', day),
+    h('button', { onclick: async () => {
+      const c = readAmount('dc');
+      if (!who.value.trim() || !c) return toast('Indique un nom et un montant.');
+      const d = { id: uid(), dir, who: who.value.trim(), cents: c, paid: 0, createdAt: new Date().toISOString(), remindDays: owed ? Number(days.value) || null : null, done: false, opId: opId || null };
+      if (!owed) {
+        const m = readAmount('dm');
+        if (m) {
+          d.monthly = m;
+          M.ensureLoanCat(ST);
+          ST.recurrents.push({ id: uid(), label: 'Rembourser ' + d.who, cents: m, day: Math.min(28, Math.max(1, Number(day.value) || 5)), cat: 'pret-remb', active: true, since: M.addMonths(thisMonth(), 1), debtId: d.id });
+          const lc = M.catById(ST, 'pret-remb'); lc.quota = M.recMonthly(ST, 'pret-remb');
+        }
+      }
+      ST.debts.push(d); await saveState();
+      toast('Noté.'); back();
+    } }, 'Enregistrer'),
+  ];
+};
+
+// =====================================================================
+// Épargne
+// =====================================================================
+S.epargne = () => {
+  const ym = thisMonth();
+  const tp = taxNow();
+  const plan = M.savingsPlan(ST, OPS, ym, tp.monthly);
+  const mo = ST.months[ym] || {};
+  const envs = ST.envelopes;
+  const tot = M.debtTotals(ST);
+  const envName = (id) => (M.env(ST, id) || {}).name || id;
+  return [
+    h('header', { class: 'top' }, h('div', null, h('h1', null, 'Épargne'))),
+    h('p', { class: 'lead' }, 'Chaque euro mis de côté a un but.'),
+    mo.saved ? h('section', { class: 'card center' }, h('p', { class: 'muted' }, `Ce mois-ci, tu as mis de côté`), h('p', { class: 'big' }, euro(mo.savedTotal || 0)), statusLine('ok', `C’est fait pour ${M.monthName(ym)}`))
+      : plan.total > 0 ? h('section', { class: 'card' },
+        h('p', { class: 'muted' }, 'Ce mois-ci, mets de côté'),
+        h('p', { class: 'big' }, euro(plan.total)),
+        h('ul', { class: 'list' }, plan.parts.map((p) => item(envName(p.id), null, euro(p.cents)))),
+        h('p', { class: 'small' }, 'Fais un virement vers ton livret (ou ton placement), puis touche « C’est fait ».'),
+        h('button', { onclick: async () => {
+          for (const p of plan.parts) M.env(ST, p.id).saved += p.cents;
+          ST.months[ym] = { ...mo, saved: true, savedTotal: plan.total, savedParts: plan.parts };
+          await saveState(); toast('Bravo ! Ton épargne avance.'); render(true);
+        } }, 'C’est fait'))
+        : h('section', { class: 'card' }, h('p', null, 'Valide ta répartition pour savoir combien mettre de côté chaque mois.'), h('button', { onclick: () => go('repartition') }, 'Ma répartition')),
+    envs.map((e) => {
+      const target = e.kind === 'coussin' ? (e.target || plan.cushionTarget) : e.kind === 'impots' ? Math.max(0, tp.current.reduce((s, r) => s + Math.max(0, r.solde), 0)) : e.target || 0;
+      const sub = e.kind === 'coussin' ? 'Garde-le disponible, sur un livret.' : e.kind === 'impots' ? 'Pour le solde d’impôt de l’an prochain.'
+        : e.kind === 'invest' ? (plan.cushionPct >= 100 ? 'Ton coussin est plein : tu peux investir.' : 'Commence quand le coussin est plein.')
+          : `${e.date ? cap(M.monthName(e.date.slice(0, 7), true)) + ' · ' : ''}${euro(M.projectMonthly(e, ym))} par mois.`;
+      return h('button', { class: 'card', style: 'text-align:left;color:var(--ink);font-weight:400;border-radius:var(--radius)', onclick: () => go(e.kind === 'impots' ? 'impots' : 'env', { id: e.id }) },
+        h('div', { class: 'between' }, h('strong', null, e.name), h('span', { class: 'amt' }, target ? `${euro(e.saved)} / ${euro(target)}` : euro(e.saved))),
+        target ? bar(e.saved, target, 'acc') : null,
+        h('span', { class: 'small' }, sub));
+    }),
+    h('button', { class: 'secondary', onclick: () => go('projetNew') }, '+ Nouveau projet (vacances, permis…)'),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('impots') }, 'Mes impôts'),
+      h('button', { class: 'link', onclick: () => go('attente') }, `Avances et prêts${tot.open.length ? ` · on me doit ${euro(tot.owed)}, je dois ${euro(tot.owe)}` : ''}`)),
+  ];
+};
+S.env = ({ id }) => {
+  const e = M.env(ST, id);
+  if (!e) return [backBar(prevLabel()), h('p', null, 'Enveloppe supprimée.')];
+  const ym = thisMonth();
+  const plan = M.savingsPlan(ST, OPS, ym, taxNow().monthly);
+  const target = e.kind === 'coussin' ? (e.target || plan.cushionTarget) : e.target || 0;
+  const adv = M.envelopeAdvice(e, ym);
+  const move = async (sign) => {
+    const c = await askAmount(sign > 0 ? 'Combien as-tu ajouté ?' : 'Combien as-tu retiré ?', null);
+    if (!c) return;
+    e.saved = Math.max(0, e.saved + sign * c); await saveState(); render(true);
+  };
+  return [
+    backBar(prevLabel()),
+    ...title(e.name),
+    h('section', { class: 'card' },
+      h('p', { class: 'big' }, euro(e.saved)),
+      target ? h('p', { class: 'muted' }, `sur ${euro(target)} · ${Math.min(100, Math.round((e.saved / target) * 100))} %`) : null,
+      target ? bar(e.saved, target, 'acc') : null,
+      e.kind === 'projet' ? h('p', { class: 'muted' }, `${euro(M.projectMonthly(e, ym))} par mois pour y arriver ${e.date ? 'en ' + M.monthName(e.date.slice(0, 7), true) : ''}.`) : null,
+      e.kind === 'coussin' ? h('p', { class: 'muted' }, rich(`Cible : 3 mois de dépenses obligatoires. Place-le sur un [livret A] ou un [LDDS].`)) : null),
+    h('section', { class: 'card' }, h('h3', null, adv.where), h('p', null, rich(adv.text))),
+    h('div', { class: 'row' }, h('button', { class: 'secondary', onclick: () => move(1) }, 'J’ai ajouté'), h('button', { class: 'secondary', onclick: () => move(-1) }, 'J’ai retiré')),
+    e.kind === 'coussin' || e.kind === 'projet' ? h('button', { class: 'link', onclick: async () => {
+      const c = await askAmount('Montant visé', e.kind === 'coussin' ? `Proposé : ${euro(plan.cushionTarget)} (3 mois d’obligatoires).` : null, target ? (target / 100).toLocaleString('fr-FR') : '');
+      if (c) { e.target = c; await saveState(); render(true); }
+    } }, 'Changer le montant visé') : null,
+    e.kind === 'invest' ? h('button', { class: 'link', onclick: () => { nav.tab = 'investir'; nav.stack = []; render(); } }, 'Aller dans Investir') : null,
+    e.kind === 'projet' ? h('button', { class: 'danger', onclick: async () => {
+      if (!(await ask('Supprimer ce projet ?', e.saved ? `Les ${euro(e.saved)} déjà mis de côté iront dans le coussin.` : null, [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
+      M.env(ST, 'coussin').saved += e.saved; ST.envelopes = ST.envelopes.filter((x) => x.id !== id); await saveState(); back();
+    } }, 'Supprimer le projet') : null,
+  ];
+};
+S.projetNew = () => {
+  const name = h('input', { id: 'pn', placeholder: 'Vacances d’été, permis, voiture…', maxlength: '40' });
+  const date = h('input', { id: 'pd', type: 'month', min: M.addMonths(thisMonth(), 1), value: M.addMonths(thisMonth(), 6) });
+  const hint = h('p', { class: 'muted' });
+  const upd = () => {
+    const c = readAmount('pt'); const d = date.value;
+    hint.textContent = c && d ? `Soit ${euro(M.projectMonthly({ target: c, saved: 0, date: d + '-01' }, thisMonth()))} par mois pour y arriver.` : '';
+  };
+  const amt = amountInput('pt', 0); amt.addEventListener('input', upd); date.addEventListener('input', upd);
+  return [
+    backBar(prevLabel()),
+    ...title('Nouveau projet', 'Un but, un montant, une date : l’app calcule combien mettre de côté chaque mois.'),
+    h('label', null, 'Pour quoi ?', name),
+    h('label', null, 'Combien (€) ?', amt),
+    h('label', null, 'Pour quand ?', date),
+    hint,
+    h('button', { onclick: async () => {
+      const c = readAmount('pt');
+      if (!name.value.trim() || !c || !date.value) return toast('Indique un nom, un montant et une date.');
+      ST.envelopes.push({ id: 'p-' + uid().slice(0, 8), kind: 'projet', name: name.value.trim(), target: c, date: date.value + '-01', saved: 0 });
+      await saveState(); toast('Projet créé.'); back();
+    } }, 'Créer le projet'),
+  ];
+};
+
+// =====================================================================
+// Impôts
+// =====================================================================
+S.impots = () => {
+  const ym = thisMonth();
+  const tp = taxNow();
+  const cur = tp.current[0];
+  const prev = M.addMonths(ym, -1);
+  const lastSlip = Object.keys(ST.payslips).sort().pop();
+  const askMonth = lastSlip && lastSlip >= prev ? null : (ST.payslips[prev] ? ym : prev);
+  return [
+    backBar(prevLabel()),
+    ...title('Impôts', 'Ton employeur prélève un [taux neutre]. Le reste se paiera en septembre de l’année suivante : on le prépare.'),
+    !ST.profile.startMonth ? h('section', { class: 'todo' }, h('p', { class: 't' }, 'Depuis quel mois travailles-tu ?'), h('p', { class: 'small' }, 'Pour estimer ton revenu de l’année.'),
+      h('input', { type: 'month', id: 'sm', value: ym, max: ym }),
+      h('button', { class: 'strong inline', onclick: async () => { ST.profile.startMonth = $('sm').value || ym; await saveState(); render(true); } }, 'Valider')) : null,
+    cur ? [
+      h('section', { class: 'card' },
+        h('p', { class: 'muted' }, 'Mets de côté ce mois-ci'),
+        h('p', { class: 'big' }, euro(tp.monthly)),
+        h('p', { class: 'muted' }, cur.solde <= 0 ? `Bonne nouvelle : pour ${cur.year}, ce qui est prélevé sur ta paie suffit${cur.solde < 0 ? `, et environ ${euro(-cur.solde)} devraient t’être rendus l’été ${cur.year + 1}` : ''}.`
+          : tp.monthly > 0 ? `Avec ${euro(tp.monthly)} par mois jusqu’en août ${cur.year + 1}, tu auras de quoi payer le solde estimé.` : 'Le solde estimé est déjà mis de côté. Bravo !')),
+      h('section', { class: 'card' },
+        h('ul', { class: 'list' },
+          item(`Impôt estimé sur ${cur.year}`, cur.months < cur.worked ? `d’après ${plural(cur.months, 'fiche de paie', 'fiches de paie')} sur ${cur.worked} mois` : null, cur.fromAvis ? '–' : euro(cur.est)),
+          item('Prélevé sur ta paie', 'sur l’année, estimé', cur.fromAvis ? '–' : euro(cur.pasYear)),
+          item(cur.spread ? `Reste à payer en sept.–déc. ${cur.year + 1}` : `Reste à payer en septembre ${cur.year + 1}`, cur.fromAvis ? 'd’après ton avis d’impôt' : null, euro(Math.max(0, cur.solde))),
+          item('Déjà mis de côté', null, euro(cur.covered))),
+        h('p', { class: 'small' }, `Estimation indicative (${C.TAX.label}, personne seule, abattement de 10 %, décote comprise), confirmée par ta déclaration au printemps. Le chiffre officiel reste celui du simulateur des impôts.`)),
+    ] : h('section', { class: 'card' }, h('p', null, 'Pour estimer ton impôt, l’app a besoin de ta fiche de paie : deux chiffres par mois.')),
+    askMonth ? h('section', { class: 'todo' },
+      h('p', { class: 't' }, `Ta fiche de paie de ${M.monthName(askMonth)} est arrivée ?`),
+      h('p', { class: 'small' }, rich('Deux chiffres suffisent : [net imposable] et impôt prélevé.')),
+      h('button', { class: 'strong inline', onclick: () => go('fiche', { ym: askMonth }) }, 'Les saisir')) : null,
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('fiches') }, 'Mes fiches de paie'),
+      h('button', { class: 'link', onclick: () => go('declarer') }, 'Déclarer mes revenus (avril–mai)'),
+      cur ? h('button', { class: 'link', onclick: async () => {
+        const c = await askAmount(`Ton avis d’impôt ${cur.year + 1} (revenus ${cur.year})`, 'Le montant « reste à payer » indiqué sur ton avis, reçu l’été.');
+        if (c) { ST.tax.avis[cur.year] = c; await saveState(); render(true); }
+      } }, 'J’ai reçu mon avis d’impôt') : null,
+      cur && ym >= `${cur.year + 1}-09` ? h('button', { class: 'link', onclick: async () => {
+        const e = M.env(ST, 'impots'); e.saved = Math.max(0, e.saved - Math.max(0, cur.solde));
+        ST.tax.paid[cur.year] = true; await saveState(); toast('Solde payé. Bravo !'); render(true);
+      } }, `Le solde ${cur.year} est payé`) : null),
+  ];
+};
+S.fiche = ({ ym }) => {
+  const p = ST.payslips[ym] || {};
+  const month = h('input', { type: 'month', id: 'fm', value: ym, max: thisMonth() });
+  return [
+    backBar(prevLabel()),
+    ...title('Ta fiche de paie', 'Deux chiffres, une fois par mois.'),
+    h('label', null, 'Mois', month),
+    h('label', null, h('span', null, rich('[net imposable] (€)')), amountInput('fn', p.net)),
+    h('p', { class: 'small' }, 'Sur ta fiche : ligne « Net imposable » ou « Montant net imposable », souvent près du bas.'),
+    h('label', null, 'Impôt prélevé à la source (€)', amountInput('fp', p.pas)),
+    h('p', { class: 'small' }, 'Ligne « Impôt sur le revenu prélevé à la source ». Mets 0 s’il n’y en a pas.'),
+    h('button', { onclick: async () => {
+      const net = readAmount('fn'); const pasRaw = $('fp').value.trim();
+      const pas = pasRaw === '' || pasRaw === '0' ? 0 : readAmount('fp');
+      if (!net || pas === null) return toast('Indique les deux chiffres.');
+      const m = month.value || ym;
+      ST.payslips[m] = { net, pas };
+      if (!ST.profile.startMonth || m < ST.profile.startMonth) ST.profile.startMonth = m;
+      await saveState(); toast('Fiche de paie enregistrée.');
+      if (nav.stack.some((s) => s.name === 'impots')) back(); else replace('impots');
+    } }, 'Enregistrer'),
+    p.net ? h('button', { class: 'danger', onclick: async () => { delete ST.payslips[ym]; await saveState(); back(); } }, 'Supprimer cette fiche') : null,
+  ];
+};
+S.fiches = () => {
+  const list = Object.entries(ST.payslips).sort((a, b) => b[0].localeCompare(a[0]));
+  return [
+    backBar(prevLabel()),
+    ...title('Mes fiches de paie'),
+    list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map(([m, p]) => item(cap(M.monthName(m, true)), `Impôt prélevé : ${euro(p.pas || 0, true)}`, euro(p.net, true), () => go('fiche', { ym: m })))))
+      : h('p', { class: 'muted' }, 'Aucune pour l’instant.'),
+    h('button', { onclick: () => go('fiche', { ym: M.addMonths(thisMonth(), -1) }) }, '+ Ajouter une fiche de paie'),
+  ];
+};
+S.declarer = () => [
+  backBar(prevLabel()),
+  ...title('Déclarer tes revenus', 'Chaque année, en avril–mai, sur impots.gouv.fr. Environ 15 minutes.'),
+  h('section', { class: 'card' }, h('ol', { class: 'steps' },
+    h('li', null, 'Va sur impots.gouv.fr, espace « Particulier ». Si c’est ta toute première déclaration, choisis « Première déclaration en ligne » : on te demandera une pièce d’identité.'),
+    h('li', null, 'Vérifie le salaire déjà rempli (case « Salaires ») : il doit correspondre à la somme de tes nets imposables de l’année. Corrige-le si besoin.'),
+    h('li', null, 'Garde la déduction forfaitaire de 10 % pour frais (c’est automatique), sauf si un conseiller t’a dit autre chose.'),
+    h('li', null, 'Valide. Ton nouveau taux de prélèvement s’applique sur ta paie à partir de septembre.'),
+    h('li', null, 'L’été, tu reçois ton avis d’impôt. Entre son « reste à payer » dans l’écran Impôts : l’app ajuste ce qu’il faut mettre de côté.'))),
+  h('p', { class: 'small' }, 'FinanceL ne se connecte pas à impots.gouv.fr et n’y envoie rien.'),
+  h('button', { onclick: async () => { ST.snooze.declare = M.addDays(today(), 60); await saveState(); back(); } }, 'C’est fait'),
+];
+
+// =====================================================================
+// Investir : leçons, coach, marchés, simulateur, profil, placements
+// =====================================================================
+let MARKETS = null;
+async function loadMarkets() {
+  const cached = await V.getMeta('markets');
+  if (cached) MARKETS = cached;
+  if (cached && cached.fetchedAt && daysSince(cached.fetchedAt) < 1) return;
+  try {
+    // Fichier public, le même pour tout le monde : la requête ne contient rien sur l'utilisateur.
+    const r = await fetch('markets.json', { cache: 'no-cache', credentials: 'omit' });
+    if (!r.ok) return;
+    const data = await r.json();
+    MARKETS = { ...data, fetchedAt: new Date().toISOString() };
+    await V.setMeta('markets', MARKETS);
+    if (current().name === 'investir') render(true);
+  } catch { /* hors ligne : on garde la dernière version */ }
+}
+function livretTxt() {
+  return MARKETS && MARKETS.livretA ? `${String(MARKETS.livretA).replace('.', ',')} % par an en ce moment` : 'environ 1,7 % par an fin 2026';
+}
+function marketCard() {
+  const w = MARKETS && MARKETS.indices && MARKETS.indices.find((x) => x.id === 'world');
+  const pct = (v) => `${v > 0 ? '+' : ''}${v.toLocaleString('fr-FR', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} %`;
+  return h('section', { class: 'card' },
+    h('h3', null, 'Les marchés cette semaine'),
+    w && typeof w.week === 'number'
+      ? h('p', null, `Les grandes bourses mondiales : `, h('strong', { class: w.week >= 0 ? 'in' : '' }, pct(w.week)), `. ${Math.abs(w.week) >= 3 ? (w.week < 0 ? 'Une baisse comme ça arrive plusieurs fois par an.' : 'Une belle semaine, ça ne dure pas toujours.') : ''} Pour un placement sur 10 ans, rien à faire.`)
+      : h('p', { class: 'muted' }, 'Les chiffres de la semaine ne sont pas encore arrivés. Ils se téléchargent quand tu as du réseau.'),
+    MARKETS && MARKETS.indices ? h('ul', { class: 'list' }, MARKETS.indices.filter((x) => x.id !== 'world' && typeof x.week === 'number').map((x) => item(x.name, null, pct(x.week)))) : null,
+    MARKETS && MARKETS.updated ? h('p', { class: 'small' }, `Mis à jour le ${new Date(MARKETS.updated).toLocaleDateString('fr-FR')}${MARKETS.livretA ? ` · livret A : ${String(MARKETS.livretA).replace('.', ',')} %` : ''}${typeof MARKETS.inflation === 'number' ? ` · inflation sur un an : ${MARKETS.inflation.toLocaleString('fr-FR')} %` : ''}`) : null,
+    h('button', { class: 'link', onclick: () => sheet([h('h2', null, 'Pourquoi « rien à faire » ?'),
+      h('p', null, 'Les bourses montent et descendent chaque semaine. Sur 10 ans ou plus, ces mouvements comptent peu : ce qui compte, c’est de verser régulièrement et de ne pas vendre dans la panique.'),
+      h('p', { class: 'muted' }, 'Ces chiffres sont téléchargés depuis un fichier public, le même pour tout le monde. L’app n’envoie rien sur toi.'),
+      h('button', { onclick: closeOverlay }, 'Compris')]) }, 'Pourquoi ?'));
+}
+S.investir = () => {
+  loadMarkets();
+  const ym = thisMonth();
+  const td = today();
+  if (!ST.invest.lessonStart) { ST.invest.lessonStart = td; saveState(); }
+  const ls = M.lessonState(ST, td);
+  const tips = M.coach(ST, OPS, ym, taxNow().monthly);
+  const plan = M.savingsPlan(ST, OPS, ym, taxNow().monthly);
+  const open = plan.cushionPct >= 100;
+  const li = ls.next !== null ? ls.next : null;
+  return [
+    h('header', { class: 'top' }, h('h1', null, 'Investir')),
+    h('p', { class: 'lead' }, 'Une leçon par semaine. Tu avances à ton rythme.'),
+    li !== null ? h('section', { class: 'card' },
+      h('p', { class: 'progress' }, `LEÇON ${li + 1} SUR 10 · 2 MINUTES`),
+      h('h2', null, C.LESSONS[li].q),
+      h('button', { class: 'strong inline', onclick: () => go('lecon', { i: li }) }, 'Lire la leçon'))
+      : h('section', { class: 'card' }, h('p', { class: 'progress' }, `${ls.done} LEÇON${ls.done > 1 ? 'S' : ''} SUR 10 LUE${ls.done > 1 ? 'S' : ''}`),
+        h('p', null, ls.done >= 10 ? 'Tu as fini le parcours. Bravo !' : 'La prochaine leçon arrive la semaine prochaine.')),
+    h('section', { class: 'todo' }, h('p', { class: 'kicker' }, 'Ton coach'), h('p', { class: 't', style: 'font-weight:500' }, tips[0] || 'Tout est sur les rails. Continue comme ça.')),
+    marketCard(),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('simu') }, 'Simuler : si je place 50 € par mois…'),
+      h('button', { class: 'link', onclick: () => go(ST.invest.profile ? 'profilRes' : 'profil', { q: 0 }) }, ST.invest.profile ? `Mon profil : ${C.PROFILES[ST.invest.profile].name}` : 'Mon profil d’investisseur (6 questions)'),
+      h('button', { class: 'link', onclick: () => go('placements') }, 'Mes placements'),
+      h('button', { class: 'link', onclick: () => go('lecons') }, 'Toutes les leçons')),
+    !open ? h('p', { class: 'small' }, 'L’espace investissement s’ouvre en entier quand ton coussin pour imprévus est plein. En attendant, lis les leçons et fais des simulations.') : null,
+    h('p', { class: 'small' }, 'FinanceL explique et donne des repères généraux. Elle ne conseille jamais un produit précis : en France, c’est réservé aux conseillers agréés (CIF).'),
+  ];
+};
+S.lecons = () => {
+  const ls = M.lessonState(ST, today());
+  return [
+    backBar(prevLabel()),
+    ...title('Les leçons', 'Une nouvelle chaque semaine.'),
+    h('section', { class: 'card' }, h('ul', { class: 'list' }, C.LESSONS.map((l, i) => i < ls.unlocked
+      ? item(`${i + 1}. ${l.title}`, ST.invest.lessonsDone.includes(i) ? 'Lue' : 'À lire', null, () => go('lecon', { i }))
+      : item(`${i + 1}. ${l.title}`, 'Bientôt', null)))),
+  ];
+};
+S.lecon = ({ i }) => {
+  const l = C.LESSONS[i];
+  return [
+    backBar(prevLabel()),
+    h('p', { class: 'progress' }, `LEÇON ${i + 1} SUR 10`),
+    h('h1', null, l.q),
+    h('section', { class: 'card' }, l.body.map((p) => h('p', null, rich(p.replace('{livretA}', livretTxt()))))),
+    h('p', { class: 'keep' }, 'À retenir : ', l.keep),
+    h('button', { onclick: async () => {
+      if (!ST.invest.lessonsDone.includes(i)) ST.invest.lessonsDone.push(i);
+      await saveState(); toast('Leçon terminée. La suivante arrive la semaine prochaine.'); back();
+    } }, 'J’ai compris'),
+  ];
+};
+S.simu = () => {
+  const m = h('input', { id: 'sm', inputmode: 'decimal', value: '50', 'aria-label': 'Montant par mois' });
+  const y = h('input', { id: 'sy', type: 'range', min: '1', max: '40', value: '10', 'aria-label': 'Durée en années' });
+  const yl = h('strong');
+  const out = h('ul', { class: 'list' });
+  const paid = h('p', { class: 'muted' });
+  const upd = () => {
+    const c = parseAmount(m.value || '') || 0;
+    const n = Number(y.value);
+    yl.textContent = `${n} an${n > 1 ? 's' : ''}`;
+    const res = C.SCENARIOS.map((s) => ({ s, r: M.simulate(c, n, s.rate) }));
+    paid.textContent = `Tu auras versé ${euro(res[0].r.paid)}.`;
+    out.replaceChildren(...res.map(({ s, r }) => item(s.name, `${Math.round(s.rate * 100)} % par an`, euro(r.value))));
+  };
+  m.addEventListener('input', upd); y.addEventListener('input', upd);
+  setTimeout(upd);
+  return [
+    backBar(prevLabel()),
+    ...title('Simuler', 'Si je place une somme chaque mois, combien j’aurai ?'),
+    h('label', null, 'Chaque mois (€)', m),
+    h('label', null, h('span', null, 'Pendant ', yl), y),
+    h('section', { class: 'card' }, paid, out),
+    h('p', { class: 'small' }, 'Trois hypothèses, sans garantie. Les performances passées ne disent pas l’avenir. ' + C.SCENARIOS.map((s) => `${s.name} : ${s.help}`).join(' ')),
+  ];
+};
+S.profil = ({ q = 0, answers = [] }) => {
+  const item2 = C.QUIZ[q];
+  return [
+    backBar('Investir', () => { nav.stack = nav.stack.filter((s) => s.name !== 'profil'); render(); }),
+    h('p', { class: 'progress' }, `QUESTION ${q + 1} SUR ${C.QUIZ.length}`),
+    h('h1', null, item2.q),
+    h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, item2.a.map((a, i) => h('button', { class: 'secondary', onclick: async () => {
+      const next = [...answers, i];
+      if (q + 1 < C.QUIZ.length) return replace('profil', { q: q + 1, answers: next });
+      ST.invest.answers = next; ST.invest.profile = C.profileFromAnswers(next);
+      await saveState(); replace('profilRes', {});
+    } }, a))),
+  ];
+};
+S.profilRes = () => {
+  const p = C.PROFILES[ST.invest.profile];
+  return [
+    backBar(prevLabel()),
+    h('p', { class: 'progress' }, 'TON PROFIL'),
+    h('h1', null, p.name),
+    h('section', { class: 'card' }, h('p', null, p.text), bar(p.actions, 100, 'acc'), h('p', { class: 'small' }, `${p.actions} % actions diversifiées · ${100 - p.actions} % sans risque`)),
+    h('p', { class: 'muted' }, rich('C’est une répartition générale par type de placement, pas un conseil sur un produit. Les actions diversifiées se trouvent par exemple dans un [ETF] monde, logé dans un [PEA] ou une [assurance-vie].')),
+    h('button', { class: 'secondary', onclick: () => replace('profil', { q: 0 }) }, 'Refaire le questionnaire'),
+  ];
+};
+S.placements = () => {
+  const hs = ST.invest.holdings;
+  const last = hs[hs.length - 1];
+  const putIn = M.env(ST, 'invest').saved;
+  return [
+    backBar(prevLabel()),
+    ...title('Mes placements', 'Note la valeur totale de tes placements quand tu veux (sur l’app de ta banque ou de ton assurance).'),
+    last ? h('section', { class: 'card' },
+      h('p', { class: 'muted' }, `Le ${new Date(last.date).toLocaleDateString('fr-FR')}`),
+      h('p', { class: 'big' }, euro(last.cents)),
+      putIn ? h('p', { class: last.cents >= putIn ? 'in' : '' }, `${last.cents >= putIn ? '+' : '−'} ${euro(Math.abs(last.cents - putIn))} par rapport à ce que tu as versé (${euro(putIn)}).`) : null)
+      : h('p', { class: 'muted' }, 'Rien noté pour l’instant.'),
+    h('button', { onclick: async () => {
+      const c = await askAmount('Valeur de tes placements aujourd’hui', null);
+      if (!c) return;
+      hs.push({ date: today(), cents: c }); await saveState(); render(true);
+    } }, 'Noter la valeur d’aujourd’hui'),
+    hs.length > 1 ? h('section', { class: 'card' }, h('ul', { class: 'list' }, hs.slice().reverse().map((x) => item(new Date(x.date).toLocaleDateString('fr-FR'), null, euro(x.cents))))) : null,
+  ];
+};
+
+// =====================================================================
+// Première ouverture : un écran par question
+// =====================================================================
+S.onb = () => {
+  const step = ST.profile.onboardStep || 0;
+  const next = async (patch) => { if (patch) patch(); ST.profile.onboardStep = step + 1; await saveState(); render(); };
+  const prog = step ? h('p', { class: 'progress' }, `ÉTAPE ${step} SUR 6`) : null;
+  const skip = (txt = 'Je le ferai plus tard') => h('button', { class: 'link', onclick: () => next() }, txt);
+  if (step === 0) {
+    return [prog, ...title('Bienvenue !', null),
+      h('section', { class: 'card' }, h('p', null, 'On règle FinanceL en 6 petites étapes, une question à la fois. Environ 5 minutes.'),
+        h('p', { class: 'muted' }, 'Tout reste sur ton iPhone. Tu pourras tout changer plus tard dans Réglages.')),
+      h('button', { onclick: () => next() }, 'C’est parti')];
+  }
+  if (step === 1) {
+    return [prog, ...title('Combien gagnes-tu par mois ?', 'Ton salaire net, celui qui arrive sur ton compte.'),
+      amountInput('os', ST.profile.salary),
+      h('button', { onclick: () => { const c = readAmount('os'); if (!c) return toast('Indique ton salaire.'); next(() => { ST.profile.salary = c; }); } }, 'Suivant')];
+  }
+  if (step === 2) {
+    const m = h('input', { type: 'month', id: 'om', value: ST.profile.startMonth || thisMonth(), max: thisMonth() });
+    return [prog, ...title('Depuis quel mois travailles-tu ?', 'C’est ta première année : ça sert à préparer tes impôts de l’an prochain.'), m,
+      h('button', { onclick: () => next(() => { ST.profile.startMonth = m.value || thisMonth(); }) }, 'Suivant')];
+  }
+  if (step === 3) {
+    const day = h('input', { id: 'old', type: 'number', min: '1', max: '31', inputmode: 'numeric', value: '5' });
+    return [prog, ...title('Ton loyer', 'Combien, et quel jour du mois il part de ton compte.'),
+      h('label', null, 'Montant (€)', amountInput('ol', 0)),
+      h('label', null, 'Le … du mois', day),
+      h('button', { onclick: () => {
+        const c = readAmount('ol');
+        if (!c) return toast('Indique le montant, ou touche « Je n’ai pas de loyer ».');
+        next(() => {
+          ST.recurrents.push({ id: uid(), label: 'Loyer', cents: c, day: Math.min(31, Math.max(1, Number(day.value) || 5)), cat: 'loyer', active: true, since: thisMonth() });
+          M.catById(ST, 'loyer').quota = c;
+        });
+      } }, 'Suivant'),
+      skip('Je n’ai pas de loyer')];
+  }
+  if (step === 4) {
+    const others = ST.recurrents.filter((r) => r.cat !== 'loyer');
+    return [prog, ...title('D’autres paiements fixes ?', 'Téléphone, internet, électricité, assurance, abonnements, transport… Chaque mois, même montant.'),
+      others.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, others.map((r) => item(r.label, `le ${r.day}`, euro(r.cents))))) : null,
+      h('button', { class: 'secondary', onclick: () => go('recEdit', {}) }, '+ Ajouter un paiement fixe'),
+      h('button', { onclick: async () => { await applyRecurrents(); next(); } }, others.length ? 'C’est tout' : 'Je n’en ai pas d’autre')];
+  }
+  if (step === 5) {
+    return [prog, ...title('Tes paiements Apple Pay', 'Deux raccourcis notent le montant et la date de tes paiements, rien d’autre. À installer une fois.'),
+      h('section', { class: 'card' }, h('ol', { class: 'steps' },
+        h('li', null, 'En magasin : une automatisation note chaque paiement Apple Pay.'),
+        h('li', null, 'En ligne : le bouton Action ouvre «\u00a0FinanceL éclair\u00a0», tu tapes le montant.'),
+        h('li', null, 'Dans FinanceL : « Récupérer mes paiements Apple Pay », puis tu les classes d’un toucher.'))),
+      h('a', { class: 'btn', href: 'guide.html' }, 'Ouvrir le pas-à-pas'),
+      skip('C’est fait, ou je le ferai plus tard')];
+  }
+  // étape 6 : la répartition
+  const split = M.proposeSplit(ST, OPS, thisMonth(), 0);
+  return [prog, ...title('Ta répartition', 'Voici comment l’app propose de partager ton salaire chaque mois.'),
+    h('section', { class: 'card' }, h('ul', { class: 'list' },
+      item('Obligatoires', 'loyer, factures', euro(split.oblig)),
+      item('Dépenses de saison', 'cadeaux, vacances', euro(split.saison)),
+      item('Épargne', 'coussin, projets', euro(split.savings)),
+      item('Dépenses libres', 'courses, sorties…', euro(split.free)))),
+    h('p', { class: 'small' }, 'Point de départ : la règle 50/30/20. Elle s’ajustera à tes vraies dépenses après 2 mois.'),
+    h('button', { onclick: async () => {
+      M.applySplit(ST, split, thisMonth());
+      ST.profile.onboarded = true;
+      ST.invest.lessonStart = today();
+      ST.week.lastCheck = today();
+      ST.backup.last = ST.backup.last || null;
+      await saveState();
+      nav.stack = []; nav.tab = 'home';
+      toast('Tout est prêt !');
+      render();
+    } }, 'C’est bon'),
+    h('button', { class: 'link', onclick: async () => { ST.profile.onboarded = true; await saveState(); nav.stack = [{ name: 'cats', params: {} }]; render(); } }, 'Je préfère régler les montants moi-même')];
+};
+
+// =====================================================================
+// Réglages
+// =====================================================================
+S.reglages = () => [
+  backBar(prevLabel()),
+  ...title('Réglages'),
+  h('section', { class: 'card', style: 'padding-top:6px;padding-bottom:6px' }, h('ul', { class: 'list' },
+    item('Mon salaire et ma répartition', ST.profile.salary ? euro(ST.profile.salary) + ' par mois' : null, null, () => go('repartition')),
+    item('Mes catégories', null, null, () => go('cats')),
+    item('Mes paiements récurrents', null, null, () => go('recurrents')),
+    item('Mes paiements', null, null, () => go('paiements')),
+    item('Mes deux comptes', null, null, () => go('comptes')),
+    item('Avances et prêts', null, null, () => go('attente')),
+    item('Mes fiches de paie', null, null, () => go('fiches')))),
+  h('section', { class: 'card', style: 'padding-top:6px;padding-bottom:6px' }, h('ul', { class: 'list' },
+    item('Sauvegarde', ST.backup.last ? 'Dernière : ' + new Date(ST.backup.last).toLocaleDateString('fr-FR') : 'Jamais faite', null, () => go('sauvegarde')),
+    item('Face ID et code de secours', null, null, () => go('securite')),
+    item('Raccourcis Apple Pay', null, null, () => { location.href = 'guide.html'; }),
+    item('Stockage et bilan technique', null, null, () => go('bilan')),
+    item('Confidentialité', null, null, () => go('confidentialite')))),
+  h('button', { class: 'secondary', onclick: doLock }, 'Verrouiller'),
+  h('button', { class: 'danger', onclick: wipe }, 'Tout effacer'),
+  h('p', { class: 'small', style: 'text-align:center' }, `FinanceL ${APP_VERSION}`),
+];
+S.comptes = () => [
+  backBar(prevLabel()),
+  ...title('Mes deux comptes', 'Une seule vue pour les deux.'),
+  h('section', { class: 'card' },
+    h('p', null, 'L’app ne sait pas de quel compte vient un paiement, et n’a besoin d’aucun numéro de compte. Ton budget est commun à tes deux comptes.'),
+    h('p', null, 'Quand tu vires de l’argent de l’un à l’autre, ce n’est ni une dépense ni un revenu : classe la sortie « C’est un virement entre mes comptes ». Si tu ajoutes l’entrée correspondante, l’app te propose de l’associer.'),
+    h('p', { class: 'muted' }, 'Au point de la semaine, compare avec l’app de chacune de tes deux banques.')),
+];
+S.confidentialite = () => [
+  backBar(prevLabel()),
+  ...title('Confidentialité'),
+  h('section', { class: 'card' },
+    h('p', null, 'Tes données restent sur cet iPhone, chiffrées (AES-GCM 256 bits). Face ID déverrouille la clé.'),
+    h('p', null, 'L’app ne garde que des montants, des dates, tes catégories et les mots que tu écris. Jamais le nom d’un commerçant, d’une banque ou un numéro de compte.'),
+    h('p', null, 'Aucun serveur, aucun compte, aucune statistique, aucune IA. Le seul téléchargement est un fichier public de nouvelles des marchés, le même pour tout le monde.'),
+    h('p', { class: 'muted' }, 'Le code de l’app est public et vérifiable sur GitHub (footballedgeco/financel).')),
+];
+S.sauvegarde = () => [
+  backBar(prevLabel()),
+  ...title('Sauvegarde', 'Un fichier chiffré, illisible sans ton code de secours. Range-le dans Fichiers (iCloud Drive).'),
+  h('section', { class: 'card' },
+    h('p', { class: 'muted' }, ST.backup.last ? `Dernière sauvegarde : ${new Date(ST.backup.last).toLocaleDateString('fr-FR')}.` : 'Jamais sauvegardé.'),
+    h('button', { onclick: doBackup }, 'Sauvegarder maintenant')),
+  h('section', { class: 'card' }, h('h3', null, 'Avant chaque mise à jour'),
+    h('p', { class: 'muted' }, 'FinanceL fait seule une sauvegarde de tes données juste avant de les adapter à une nouvelle version. Elle reste sur l’iPhone.'),
+    h('button', { class: 'secondary', onclick: exportPreUpdate }, 'Exporter la sauvegarde d’avant mise à jour')),
+  h('p', { class: 'small' }, 'Pour restaurer : sur un iPhone neuf (ou après « Tout effacer »), ouvre FinanceL et touche « J’ai une sauvegarde à restaurer ». Il faut le fichier et les 6 mots.'),
+];
+async function shareFile(obj, name) {
+  const file = new File([JSON.stringify(obj)], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    await navigator.share({ files: [file] });
+  } else {
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+}
+async function doBackup() {
+  try {
+    await saveState();
+    await shareFile(await V.makeBackup(), `FinanceL-sauvegarde-${today()}.json`);
+    ST.backup.last = new Date().toISOString();
+    await saveState();
+    await bumpStats({ lastBackup: ST.backup.last });
+    toast('Sauvegarde prête. Choisis « Enregistrer dans Fichiers ».');
+    render(true);
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('Sauvegarde impossible : ' + (e.message || e));
+  }
+}
+async function exportPreUpdate() {
+  const snap = await V.getMeta('preUpdate');
+  if (!snap) return toast('Aucune mise à jour n’a encore eu lieu.');
+  try {
+    await shareFile(snap.file, `FinanceL-avant-${snap.to}-${snap.at.slice(0, 10)}.json`);
+    if (ST.updateNotice) { delete ST.updateNotice; await saveState(); }
+    toast('Choisis « Enregistrer dans Fichiers ».');
+    render(true);
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('Export impossible : ' + (e.message || e));
+  }
+}
+S.securite = () => [
+  backBar(prevLabel()),
+  ...title('Face ID et code de secours'),
+  h('section', { class: 'card' }, h('h3', null, 'Code de secours'),
+    h('p', { class: 'muted' }, 'Tes 6 mots ouvrent l’app et tes sauvegardes si Face ID ne marche plus. Perdus ? Crée-en de nouveaux (les anciennes sauvegardes garderont les anciens mots).'),
+    h('button', { class: 'secondary', onclick: async () => {
+      if (!(await ask('Nouveau code de secours ?', 'Les anciens mots ne marcheront plus pour ouvrir l’app. Fais une nouvelle sauvegarde juste après.', [{ label: 'Créer 6 nouveaux mots', value: true }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
+      const words = V.newRecoveryCode();
+      await V.rewrapCode(words);
+      sheet([h('h2', null, 'Tes 6 nouveaux mots'), h('p', null, 'Note-les sur papier.'), h('ol', { class: 'words' }, words.map((w) => h('li', null, w))),
+        h('button', { onclick: () => { closeOverlay(); doBackup(); } }, 'Je les ai notés : sauvegarder')]);
+    } }, 'Créer un nouveau code de secours')),
+  h('section', { class: 'card' }, h('h3', null, 'Face ID'),
+    h('p', { class: 'muted' }, 'Si Face ID ne déverrouille plus l’app, recrée la clé.'),
+    h('button', { class: 'secondary', onclick: async () => {
+      try { const pk = await V.createPasskey(); await V.rewrapPasskey(pk); toast('Face ID est prêt.'); } catch (e) { toast('Face ID n’a pas abouti : ' + (e.name || e.message)); }
+    } }, 'Recréer la clé Face ID')),
+];
+S.bilan = () => {
+  const box = h('ul', { class: 'checks' });
+  (async () => {
+    const s = await stats();
+    const v = await V.getMeta('vault');
+    const canary = await V.readCanary();
+    const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
+    const items = [
+      [isStandalone() ? 'ok' : 'warn', isStandalone() ? 'Ouverte depuis l’écran d’accueil' : 'Ouverte dans le navigateur, pas depuis l’icône'],
+      [v && v.wrapPrf ? 'ok' : 'bad', v && v.wrapPrf ? 'Face ID déverrouille la clé de chiffrement' : 'Face ID non disponible pour le chiffrement'],
+      [canary && !canary.broken ? 'ok' : 'bad', `Données intactes depuis ${v ? daysSince(v.createdAt) : 0} jour(s)`],
+      [persisted ? 'ok' : 'warn', persisted ? 'Stockage persistant accordé par iOS' : 'Stockage persistant non accordé (sauvegarde chaque semaine)'],
+      ['wait', `${s.opens || 0} ouvertures · ${M.live(OPS).length} opérations · version ${APP_VERSION}`],
+    ];
+    box.replaceChildren(...items.map(([k, t]) => h('li', null, h('span', { class: 'dot ' + k, 'aria-hidden': 'true' }, k === 'ok' ? '✓' : k === 'bad' ? '✕' : k === 'warn' ? '!' : '·'), h('span', null, t))));
+  })();
+  return [
+    backBar(prevLabel()),
+    ...title('Stockage et bilan'),
+    h('section', { class: 'card' }, box),
+    h('button', { class: 'secondary', onclick: copyDiag }, 'Copier le bilan technique'),
+    h('p', { class: 'small' }, 'Le bilan ne contient ni montant ni date : seulement des oui / non et des nombres, pour aider en cas de problème.'),
+  ];
+};
+async function copyDiag() {
   const s = await stats();
   const v = await V.getMeta('vault');
-  const li = await V.getSecret('lastImport');
-  const canary = await V.readCanary();
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
-  return { s, v, li, canary, persisted };
-}
-async function renderDiag() {
-  const { s, v, li, canary, persisted } = await diagData();
-  const items = [
-    [isStandalone() ? 'ok' : 'warn', 'Installée sur l’écran d’accueil'],
-    [v && v.wrapPrf ? 'ok' : 'bad', v && v.wrapPrf ? 'Face ID déverrouille la clé de chiffrement (passkey + PRF)' : 'Face ID non disponible pour le chiffrement' + (s.passkeyError ? ` (${s.passkeyError})` : '')],
-    [s.faceIdUnlocks ? 'ok' : 'wait', s.faceIdUnlocks ? `Déverrouillé ${s.faceIdUnlocks} fois avec Face ID` : 'Pas encore déverrouillé avec Face ID (verrouille puis rouvre)'],
-    [li && li.added + li.known > 0 ? 'ok' : 'wait', li ? `Dernière récupération : ${li.valid} ligne(s) valides, ${li.rejected} refusée(s)` : 'Aucun paiement récupéré pour l’instant'],
-    [li && s.imports > 1 && li.known > 0 ? 'ok' : 'wait', 'Fichier relu sans doublon' + (li && s.imports > 1 ? ` (${li.known} déjà connus ignorés)` : ' (récupère deux fois pour vérifier)')],
-    [canary && !canary.broken ? 'ok' : 'bad', `Données intactes depuis ${v ? daysSince(v.createdAt) : 0} jour(s)`],
-    [persisted ? 'ok' : 'warn', persisted ? 'Stockage persistant accordé' : 'Stockage persistant non accordé'],
-  ];
-  $('diag').replaceChildren(...items.map(checkItem));
-}
-$('diag-copy').onclick = async () => {
-  const { s, v, li, canary, persisted } = await diagData();
+  const live = M.live(OPS);
   const lines = [
-    `FinanceL prototype ${APP_VERSION} · bilan du ${new Date().toLocaleString('fr-FR')}`,
+    `FinanceL ${APP_VERSION} · bilan du ${new Date().toLocaleString('fr-FR')}`,
     `iOS : ${iosVersion() || 'inconnu'} · écran d’accueil : ${isStandalone() ? 'oui' : 'non'}`,
-    `Passkey créée : ${s.passkeyCreated ? 'oui' : 'non'} · PRF (chiffrement Face ID) : ${v && v.wrapPrf ? 'oui' : 'non'}${s.passkeyError ? ' · erreur : ' + s.passkeyError : ''}`,
-    `Déverrouillages Face ID : ${s.faceIdUnlocks || 0}${s.faceIdError ? ' · dernière erreur : ' + s.faceIdError : ''}`,
-    `Stockage persistant : ${persisted === null ? 'inconnu' : persisted ? 'oui' : 'non'} · données gardées depuis ${v ? daysSince(v.createdAt) : 0} j · témoin : ${canary && !canary.broken ? 'OK' : 'KO'} · ouvertures : ${s.opens || 0}`,
-    `Récupérations : ${s.imports || 0}` + (li ? ` · dernière : ${li.lines} lignes, ${li.added} nouvelles, ${li.known} déjà connues, ${li.rejected} refusées, ${li.negatives} négatives (${li.source})` : ''),
-    li ? `Formats de ligne vus : ${li.shapes.join('  |  ')}` : 'Formats de ligne vus : aucun',
-    `Paiements : ${visible().length} (magasin : ${visible().filter((o) => o.origin === 'raccourci').length}, éclair : ${visible().filter((o) => o.origin === 'eclair').length}, à la main : ${visible().filter((o) => o.origin === 'manuel').length}, doublons écartés : ${OPS.filter((o) => o.ignored).length})`,
-    s.brokenRecords ? `Enregistrements illisibles : ${s.brokenRecords}` : '',
-  ].filter(Boolean).join('\n');
-  try {
-    await navigator.clipboard.writeText(lines);
-    alert('Bilan copié. Colle-le dans ton message.');
-  } catch {
-    prompt('Copie ce bilan :', lines);
-  }
-};
-
-// ---------- tout effacer ----------
-$('do-wipe').onclick = async () => {
-  if (!confirm('Tout effacer ? Les paiements et la clé de chiffrement seront supprimés de cet iPhone.')) return;
-  if (!confirm('Vraiment ? Sans sauvegarde, rien ne pourra être récupéré.')) return;
+    `Face ID (PRF) : ${v && v.wrapPrf ? 'oui' : 'non'} · déverrouillages : ${s.faceIdUnlocks || 0}${s.faceIdError ? ' · dernière erreur : ' + s.faceIdError : ''}`,
+    `Stockage persistant : ${persisted === null ? 'inconnu' : persisted ? 'oui' : 'non'} · données depuis ${v ? daysSince(v.createdAt) : 0} j · ouvertures : ${s.opens || 0}`,
+    `Opérations : ${live.length} (magasin ${live.filter((o) => o.origin === 'raccourci').length}, éclair ${live.filter((o) => o.origin === 'eclair').length}, main ${live.filter((o) => o.origin === 'manuel').length}, récurrent ${live.filter((o) => o.origin === 'recurrent').length}, à classer ${M.unclassified(OPS).length})`,
+    `Récupérations : ${s.imports || 0}` + (ST.lastImport ? ` · dernière : ${ST.lastImport.lines} lignes, ${ST.lastImport.added} nouvelles, ${ST.lastImport.rejected} refusées` : ''),
+    `Catégories : ${ST.cats.length} · récurrents : ${ST.recurrents.length} · enveloppes : ${ST.envelopes.length} · fiches de paie : ${Object.keys(ST.payslips).length}`,
+  ].join('\n');
+  try { await navigator.clipboard.writeText(lines); toast('Bilan copié.'); } catch { prompt('Copie ce bilan :', lines); }
+}
+async function wipe() {
+  if (!(await ask('Tout effacer ?', 'Les paiements, réglages et la clé de chiffrement seront supprimés de cet iPhone.', [{ label: 'Tout effacer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
+  if (!(await ask('Vraiment ?', 'Sans sauvegarde et code de secours, rien ne pourra être récupéré.', [{ label: 'Oui, tout effacer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
   V.lock();
-  OPS = [];
+  OPS = []; ST = null;
   await V.wipeAll();
   location.reload();
-};
+}
 
 boot();
