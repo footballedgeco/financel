@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#0F5C4A">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="FinanceL">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<title>FinanceL · guide de test</title>
+<style>
+:root{
+  --bg:#F4F1E8; --card:#FFFFFF; --ink:#1B1F1D; --muted:#5B635F; --line:#E2DDD0;
+  --accent:#0F5C4A; --accent-ink:#FFFFFF; --ok:#1E7A4C; --warn:#9A5B00; --bad:#B3261E;
+  --radius:18px;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#121513; --card:#1D2220; --ink:#EEF1EF; --muted:#A9B2AD; --line:#2E3532;
+         --accent:#7FD1A8; --accent-ink:#0B2A20; --ok:#7FD1A8; --warn:#F2B84B; --bad:#FF8A80; }
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);
+  font:17px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;
+  -webkit-text-size-adjust:100%}
+body{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:560px;margin:0 auto;padding:20px 16px 48px;display:flex;flex-direction:column;gap:16px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header h1{font-size:22px;margin:0;letter-spacing:-.01em}
+.tag{font-size:13px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px;display:flex;flex-direction:column;gap:12px}
+.card h2{font-size:18px;margin:0}
+.big{font-size:34px;font-weight:700;letter-spacing:-.02em;margin:0}
+p{margin:0}
+.muted{color:var(--muted);font-size:15px}
+a.btn{text-decoration:none}
+button,.btn{appearance:none;border:0;border-radius:14px;min-height:50px;padding:12px 18px;font:inherit;font-weight:600;
+  background:var(--accent);color:var(--accent-ink);cursor:pointer;width:100%;text-align:center;display:block}
+button.secondary,.btn.secondary{background:transparent;color:var(--accent);border:1.5px solid var(--accent)}
+button.danger{background:transparent;color:var(--bad);border:1.5px solid var(--bad)}
+button.link{background:none;color:var(--accent);min-height:44px;padding:8px;font-weight:500;text-decoration:underline}
+button:disabled{opacity:.5}
+.row{display:flex;gap:10px}
+.row>*{flex:1}
+label{font-size:15px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;min-height:48px;width:100%}
+textarea{min-height:96px}
+.words{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:0;padding:0;list-style:none;counter-reset:w}
+.words li{background:var(--bg);border-radius:12px;padding:10px 12px;font-weight:600;counter-increment:w}
+.words li::before{content:counter(w) ". ";color:var(--muted);font-weight:400}
+.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.list li{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.list li:first-child{border-top:0}
+.list .amt{font-weight:600;font-variant-numeric:tabular-nums}
+.list .in{color:var(--ok)}
+.checks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.checks li{display:flex;gap:10px;align-items:flex-start}
+.dot{flex:0 0 22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff;margin-top:1px}
+.dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)} .dot.wait{background:var(--muted)} .dot.warn{background:var(--warn)}
+@media (prefers-color-scheme: dark){ .dot{color:#0B2A20} }
+.msg{border-radius:12px;padding:12px;background:var(--bg);font-size:15px}
+.msg.ok{border-left:0;outline:1.5px solid var(--ok)}
+.msg.bad{outline:1.5px solid var(--bad)}
+.msg.warn{outline:1.5px solid var(--warn)}
+[hidden]{display:none!important}
+details summary{cursor:pointer;color:var(--accent);font-weight:600;min-height:44px;display:flex;align-items:center}
+code{font-family:ui-monospace,Menlo,monospace;font-size:14px;background:var(--bg);padding:1px 5px;border-radius:6px}
+pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,monospace;font-size:13px;background:var(--bg);padding:10px;border-radius:10px;margin:0}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+<style>
+ol.steps{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:10px}
+ol.steps li{padding-left:4px}
+.k{font-weight:600}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Guide de test</h1>
+    <a class="tag" href="./" style="text-decoration:none">Ouvrir l’app</a>
+  </header>
+
+  <section class="card">
+    <h2>Ce qu’on vérifie</h2>
+    <p>1. Un paiement Apple Pay arrive dans l’app avec seulement sa date et son montant, sans doublon.</p>
+    <p>2. Face ID ouvre l’app et chiffre les données.</p>
+    <p>3. Les données restent sur l’iPhone pendant plusieurs semaines.</p>
+    <p class="muted">Aucune donnée ne quitte l’iPhone. L’app ne contient aucun outil de statistiques.</p>
+  </section>
+
+  <section class="card">
+    <h2>Étape 1 · Installer l’app</h2>
+    <ol class="steps">
+      <li>Ouvre le lien de l’app dans <span class="k">Safari</span>.</li>
+      <li>Touche <span class="k">Partager</span> (carré avec une flèche), puis <span class="k">Sur l’écran d’accueil</span>, puis <span class="k">Ajouter</span>.</li>
+      <li>Ouvre FinanceL <span class="k">depuis son icône</span>, plus jamais depuis Safari.</li>
+      <li>Touche <span class="k">Créer mon verrou Face ID</span>, accepte, puis note les 6 mots sur papier.</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>Étape 2 · Créer le fichier des paiements</h2>
+    <ol class="steps">
+      <li>Touche le bouton ci-dessous, puis <span class="k">Enregistrer dans Fichiers</span>.</li>
+      <li>Va dans <span class="k">Sur mon iPhone</span>, crée un dossier <span class="k">FinanceL</span> (icône dossier avec +), ouvre-le, touche <span class="k">Enregistrer</span>.</li>
+    </ol>
+    <button id="make-file">Créer le fichier paiements.txt</button>
+    <div class="msg" id="make-msg" hidden></div>
+  </section>
+
+  <section class="card">
+    <h2>Étape 3 · Créer l’automatisation</h2>
+    <ol class="steps">
+      <li>Ouvre l’app <span class="k">Raccourcis</span>, onglet <span class="k">Automatisation</span>, touche <span class="k">+</span> (ou <span class="k">Nouvelle automatisation</span>).</li>
+      <li>Choisis <span class="k">Transaction</span> (selon la version d’iOS : <span class="k">Wallet</span> ou <span class="k">Cartes</span>).</li>
+      <li>Coche <span class="k">toutes tes cartes</span>. Laisse les autres réglages sur « Tous ».</li>
+      <li>Choisis <span class="k">Exécuter immédiatement</span>. Si l’option existe, désactive <span class="k">M’avertir lors de l’exécution</span>. Touche <span class="k">Suivant</span>, puis <span class="k">Nouveau raccourci vide</span>.</li>
+      <li>Ajoute l’action <span class="k">Texte</span>. Dans son champ :
+        <br>– touche <span class="k">Date actuelle</span> dans la barre des variables (ou <span class="k">Variables</span> › Date actuelle) ;
+        <br>– tape un <span class="k">;</span> (point-virgule) juste après ;
+        <br>– insère la variable <span class="k">Entrée du raccourci</span> (ou <span class="k">Transaction</span>).</li>
+      <li>Touche la variable <span class="k">Entrée du raccourci</span> que tu viens d’insérer et choisis <span class="k">Montant</span>. Rien d’autre : ni marchand, ni carte, ni nom.</li>
+      <li>Touche la variable <span class="k">Date actuelle</span> : format de date <span class="k">Court</span>, format de l’heure <span class="k">Aucun</span>.</li>
+      <li>Le champ doit ressembler à : <code>Date actuelle;Montant</code>.</li>
+      <li>Ajoute l’action <span class="k">Ajouter au fichier texte</span>. Texte : la variable <span class="k">Texte</span>. Fichier : choisis <span class="k">Sur mon iPhone › FinanceL › paiements.txt</span>. Active <span class="k">Créer une nouvelle ligne</span> si l’option est là.</li>
+      <li>Touche <span class="k">OK</span>.</li>
+    </ol>
+    <p class="muted">Le nom exact des actions change un peu selon la version d’iOS. Si une étape ne ressemble pas à ce qui est écrit, fais une capture d’écran et envoie-la.</p>
+  </section>
+
+  <section class="card">
+    <h2>Étape 4 · Tester les paiements</h2>
+    <ol class="steps">
+      <li>Fais un petit achat avec Apple Pay <span class="k">en magasin</span>.</li>
+      <li>Fais un achat Apple Pay <span class="k">en ligne ou dans une app</span>.</li>
+      <li>Si tu peux, un <span class="k">remboursement</span> sur ta carte.</li>
+      <li>Ouvre Fichiers › Sur mon iPhone › FinanceL › paiements.txt : une ligne par paiement doit apparaître.</li>
+      <li>Dans FinanceL, touche <span class="k">Choisir le fichier</span> et choisis paiements.txt. Les paiements apparaissent.</li>
+      <li>Refais-le une deuxième fois : l’app doit dire <span class="k">0 nouveau paiement</span>.</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>Étape 5 · Tester Face ID et la durée</h2>
+    <ol class="steps">
+      <li>Touche <span class="k">Verrouiller</span>, puis <span class="k">Déverrouiller avec Face ID</span>.</li>
+      <li>Quitte l’app plus d’une minute : elle doit se verrouiller seule.</li>
+      <li>Touche <span class="k">Demander le stockage persistant</span> si le bouton est là.</li>
+      <li>Touche <span class="k">Sauvegarder maintenant</span> et range le fichier dans Fichiers.</li>
+      <li>Rouvre l’app tous les 2 ou 3 jours pendant 3 semaines, même sans rien faire. « Données gardées depuis N jours » doit grimper.</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>Étape 6 · Envoyer le bilan</h2>
+    <p>Dans l’app, touche <span class="k">Copier le bilan</span> et colle-le dans ton message. Il ne contient ni montant ni date.</p>
+  </section>
+</main>
+<script src="guide.js"></script>
+</body>
+</html>
