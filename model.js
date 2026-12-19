@@ -3,7 +3,7 @@
 
 import { DEFAULT_CATS, DEFAULT_ENVELOPES, LOAN_CAT, TAX, QUICK_CATS } from './content.js';
 
-export const STATE_VERSION = 4;
+export const STATE_VERSION = 5;
 
 // ---------- dates ----------
 const pad = (n) => String(n).padStart(2, '0');
@@ -59,6 +59,7 @@ export function migrateState(st, ops, now = new Date()) {
   if (!st.v || st.v < 2) st = { ...defaultState(now), ...st, v: 2 };
   if (st.v < 3) st.v = 3; // format 3 : dépenses annuelles (complétées ci-dessous)
   if (st.v < 4) { migrateFamilies(st, ops); st.v = 4; } // format 4 : Obligatoire / Loisirs / Épargne
+  if (st.v < 5) { migrateBills(st, ymOf(todayISO(now))); st.v = 5; } // format 5 : factures variables comptées le mois de la facture
   // champs ajoutés plus tard : on complète sans écraser
   const base = defaultState(now);
   for (const k of Object.keys(base)) if (st[k] === undefined) st[k] = base[k];
@@ -174,6 +175,19 @@ export function dueRecurrents(st, today) {
       out.push({ key, op: { date, cents: r.cents, sens: 'out', origin: 'recurrent', cat: r.cat, recId: r.id, label: r.label } });
     }
   }
+  // factures variables (gaz, électricité) : ajoutées le jour prévu de leur prélèvement, à leur montant prévu
+  const from = addMonths(ym, -2);
+  for (const a of activeAnnuals(st)) {
+    if (a.repeat !== 'variable') continue;
+    for (const b of predictBills(a, 6)) {
+      if (b.date > today) break;
+      const m = ymOf(b.date);
+      if (monthsBetween(from, m) < 0 || (a.autoFrom && monthsBetween(a.autoFrom, m) < 0)) continue;
+      const key = `${a.id}|${b.to}`;
+      if (st.recDone[key]) continue;
+      out.push({ key, bill: { annualId: a.id, from: b.from, to: b.to, date: b.date }, op: { date: b.date, cents: b.cents, sens: 'out', origin: 'recurrent', cat: billCat(st, a), billOf: a.id, billFrom: b.from, billTo: b.to, label: a.name } });
+    }
+  }
   return out;
 }
 export const recMonthly = (st, catId) => st.recurrents.filter((r) => r.active && (!catId || r.cat === catId)).reduce((s, r) => s + r.cents, 0);
@@ -181,7 +195,7 @@ export const recMonthly = (st, catId) => st.recurrents.filter((r) => r.active &&
 // ---------- budget du mois ----------
 export function quotaOf(st, cat, ym) {
   const adj = (st.months[ym] && st.months[ym].adjust && st.months[ym].adjust[cat.id]) || 0;
-  return Math.max(0, (cat.quota || 0) + adj);
+  return Math.max(0, (cat.quota || 0) + adj) + billQuota(st, cat.id, ym);
 }
 export function light(spent, quota) {
   if (quota <= 0) return spent > 0 ? 'bad' : 'ok';
@@ -204,6 +218,7 @@ export function monthSummary(st, ops, ym, today) {
   const isNow = today && today.startsWith(ym);
   const recReserve = {};
   for (const r of st.recurrents) if (r.active && isNow) recReserve[r.cat] = (recReserve[r.cat] || 0) + r.cents;
+  if (isNow) for (const b of billsInMonth(st, ym)) if (!b.past) recReserve[b.cat] = (recReserve[b.cat] || 0) + b.cents;
   const cats = st.cats.map((c) => {
     const q = quotaOf(st, c, ym);
     const s = spent[c.id] || 0;
@@ -251,6 +266,11 @@ export function proposeSplit(st, ops, ym, taxMonthly = 0) {
   const fixedOf = {};
   let fixed = 0;
   for (const c of spendCats) { fixedOf[c.id] = recMonthly(st, c.id); fixed += fixedOf[c.id]; }
+  // factures variables (gaz…) : seulement le mois où elles tombent, à leur montant complet
+  const bills = billsInMonth(st, ym);
+  const billsTotal = bills.reduce((t, b) => t + b.cents, 0);
+  fixed += billsTotal;
+  const billCats = new Set(activeAnnuals(st).filter((a) => a.repeat === 'variable').map((a) => billCat(st, a)));
   let available = Math.max(0, salary - fixed - taxMonthly);
   // 2. dépenses annuelles : une facture datée ne se négocie pas, elle passe avant l'épargne
   //    (ce qui tombe ce mois-ci sans être prêt est réservé aussi : c'est le mois qui le paiera)
@@ -266,7 +286,7 @@ export function proposeSplit(st, ops, ym, taxMonthly = 0) {
   // 4. le reste se partage entre les catégories sans paiement fixe (courses, transport, loisirs…),
   //    selon tes habitudes (2 mois connus) ou les poids de départ
   const pool = Math.max(0, available - savings);
-  const varCats = spendCats.filter((c) => !fixedOf[c.id]);
+  const varCats = spendCats.filter((c) => !fixedOf[c.id] && !billCats.has(c.id));
   const hist = [addMonths(ym, -1), addMonths(ym, -2)];
   const known = hist.every((m) => live(ops).some((o) => o.date.startsWith(m)));
   const weights = {};
@@ -281,9 +301,10 @@ export function proposeSplit(st, ops, ym, taxMonthly = 0) {
     const share = wSum && weights[c.id] ? roundTo(pool * weights[c.id] / wSum, 500) : 0;
     quotas[c.id] = fixedOf[c.id] + share;
   }
-  const sumFam = (f) => spendCats.filter((c) => c.fam === f).reduce((x, c) => x + quotas[c.id], 0);
+  // le montant des factures du mois s'ajoute tout seul (quotaOf) : on ne le stocke pas dans la catégorie
+  const sumFam = (f) => spendCats.filter((c) => c.fam === f).reduce((x, c) => x + quotas[c.id] + bills.filter((b) => b.cat === c.id).reduce((t, b) => t + b.cents, 0), 0);
   const oblig = sumFam('oblig'), loisirs = sumFam('loisirs');
-  return { salary, oblig, loisirs, free: oblig + loisirs, taxMonthly, annual, annualSave, annualDueNow, annualNeed: ann.need, savings, quotas, basedOnHabits: known };
+  return { salary, oblig, loisirs, free: oblig + loisirs, bills, billsTotal, taxMonthly, annual, annualSave, annualDueNow, annualNeed: ann.need, savings, quotas, basedOnHabits: known };
 }
 const roundTo = (cents, step) => Math.max(0, Math.round(cents / step) * step);
 
@@ -309,6 +330,44 @@ export function nextDue(month, ym) {
  * monthly : ce qu'il faudrait mettre de côté ce mois-ci pour être prêt à temps.
  * level : pret | maintenant | urgent | rattraper | tranquille.
  */
+/**
+ * Format 4 → 5 :
+ * - une facture variable (gaz, électricité) n'est plus préparée chaque mois : elle est comptée dans
+ *   Obligatoire le mois où elle est prélevée, à son montant complet. Ce qui avait été mis de côté pour elle
+ *   rejoint le coussin de sécurité.
+ * - les paiements récurrents rangés dans une catégorie générale sont reliés aux nouvelles sous-catégories
+ *   d'après leur nom (forfait → Forfait mobile, box → Box internet…).
+ */
+function migrateBills(st, ym) {
+  const cou = (st.envelopes || []).find((e) => e.id === 'coussin');
+  for (const a of st.annuals || []) {
+    if (a.repeat !== 'variable') continue;
+    a.autoFrom = a.autoFrom || ym;
+    a.cat = a.cat || guessCat(st, a.name || '') || (st.cats.some((c) => c.id === 'gaz') ? 'gaz' : 'factures');
+    if (a.saved && cou) { cou.saved = (cou.saved || 0) + a.saved; a.movedToCushion = a.saved; }
+    a.saved = 0;
+  }
+  for (const r of st.recurrents || []) {
+    const g = guessCat(st, r.label || '');
+    if (g && ['factures', 'autre', 'abonnements'].includes(r.cat) && g !== r.cat) r.cat = g;
+  }
+}
+const CAT_WORDS = [
+  ['loyer', /loyer|bailleur/i],
+  ['gaz', /\bgaz\b|engie/i],
+  ['elec', /[ée]lec|edf|total ?energ/i],
+  ['mobile', /mobile|forfait|portable|t[ée]l[ée]phone|sfr|bouygues|orange|free mobile|sosh|red by/i],
+  ['wifi', /\bbox\b|internet|wi-?fi|fibre|livebox|freebox|adsl/i],
+  ['abonnements', /netflix|spotify|deezer|disney|prime|canal|youtube|icloud|apple|abonnement|salle de sport|basic.?fit|fitness/i],
+  ['factures', /assurance|mutuelle/i],
+  ['transport', /navigo|transport|essence|carburant|p[ée]age/i],
+];
+/** La sous-catégorie qui correspond le mieux à un nom de paiement (null si rien de sûr). */
+export function guessCat(st, label) {
+  for (const [id, re] of CAT_WORDS) if (re.test(label) && st.cats.some((c) => c.id === id)) return id;
+  return null;
+}
+
 export function annualStatus(a, ym) {
   if (a.repeat === 'variable') return variableStatus(a, ym);
   const monthsLeft = monthsBetween(ym, a.due);
@@ -396,8 +455,8 @@ export function schedule(a, ym, horizon = 12) {
   const out = [];
   if (a.repeat === 'variable') {
     for (const b of predictBills(a, 10)) {
-      if (monthsBetween(ym, ymOf(b.earliest)) >= horizon) break;
-      out.push({ ym: ymOf(b.earliest), cents: b.cents, bill: b });
+      if (monthsBetween(ym, ymOf(b.date)) >= horizon) break;
+      out.push({ ym: ymOf(b.date), cents: b.cents, bill: b });
     }
   } else {
     for (let m = a.due; monthsBetween(ym, m) < horizon; m = addMonths(m, 12)) {
@@ -416,21 +475,46 @@ function variableStatus(a, ym) {
   const list = predictBills(a, 8);
   const sched = schedule(a, ym, 12);
   const first = list[0];
-  if (!first) return { monthsLeft: 12, missing: 0, monthly: 0, ideal: 0, level: 'pret', pct: 100, next: 0, yearTotal: 0, sched: [] };
-  const saved = a.saved || 0;
-  const next = first.cents;
-  const monthsLeft = monthsBetween(ym, ymOf(first.earliest));
-  const missing = Math.max(0, next - saved);
-  const months = Math.max(1, Math.round(billRhythm(a).length / 30.4));
-  let monthly;
-  if (monthsLeft > 0) monthly = missing ? ceil100(missing / monthsLeft) : 0;
-  else monthly = list[1] ? ceil100(list[1].cents / Math.max(1, monthsBetween(ym, ymOf(list[1].earliest)) || months)) : 0;
-  const ideal = ceil100(next / months);
-  return { monthsLeft, missing, monthly, ideal, level: levelOf(missing, monthsLeft, monthly, ideal), pct: next ? Math.min(100, Math.round((saved / next) * 100)) : 100,
-    next, nextBill: first, yearTotal: sched.reduce((s, b) => s + b.cents, 0), sched };
+  if (!first) return { monthsLeft: 12, missing: 0, monthly: 0, ideal: 0, level: 'facture', pct: 100, next: 0, yearTotal: 0, sched: [] };
+  // pas de mise de côté : la facture est comptée le mois où elle est prélevée, à son montant complet
+  const monthsLeft = monthsBetween(ym, ymOf(first.date));
+  return { monthsLeft, missing: 0, monthly: 0, ideal: 0, level: monthsLeft <= 0 ? 'maintenant' : 'facture', pct: 100,
+    next: first.cents, nextBill: first, yearTotal: sched.reduce((x, b) => x + b.cents, 0), sched };
+}
+/** Sous-catégorie où compter une facture variable. */
+export function billCat(st, a) {
+  if (a.cat && st.cats.some((c) => c.id === a.cat)) return a.cat;
+  return st.cats.some((c) => c.id === 'gaz') ? 'gaz' : 'factures';
+}
+/**
+ * Factures variables prélevées pendant le mois ym : les vraies (déjà payées) et les prévues,
+ * chacune à son montant complet (part fixe comprise). [{a, cat, cents, date, from, to, known, past}]
+ */
+export function billsInMonth(st, ym) {
+  const out = [];
+  for (const a of activeAnnuals(st)) {
+    if (a.repeat !== 'variable') continue;
+    const cat = billCat(st, a);
+    for (const b of sortedBills(a)) if (b.paid && b.billed && ymOf(b.billed) === ym) out.push({ a, cat, cents: b.cents + fixedFor(a, billDays(b)), date: b.billed, from: b.from, to: b.to, known: true, past: true });
+    for (const b of predictBills(a, 10)) {
+      if (monthsBetween(ym, ymOf(b.date)) > 0) break;
+      if (ymOf(b.date) === ym) out.push({ a, cat, cents: b.cents, date: b.date, from: b.from, to: b.to, known: b.known, past: false });
+    }
+  }
+  return out;
+}
+/** Total des factures variables d'une sous-catégorie pour le mois ym. */
+export const billQuota = (st, catId, ym) => billsInMonth(st, ym).filter((x) => x.cat === catId).reduce((t, x) => t + x.cents, 0);
+/** Une facture prévue vient d'être prélevée : elle devient une vraie facture, la prévision des suivantes s'affine. */
+export function recordBill(a, bill, cents) {
+  a.bills = a.bills || [];
+  const ex = a.bills.find((x) => x.from === bill.from && x.to === bill.to);
+  if (ex) { ex.paid = true; ex.billed = ex.billed || bill.date; }
+  else a.bills.push({ from: bill.from, to: bill.to, cents: Math.max(0, cents - fixedFor(a, billDays(bill))), billed: bill.date, paid: true, auto: true });
+  refreshVariable(a);
 }
 
-const LEVEL_RANK = { maintenant: 0, urgent: 1, rattraper: 2, tranquille: 3, pret: 4 };
+const LEVEL_RANK = { maintenant: 0, urgent: 1, rattraper: 2, tranquille: 3, facture: 3, pret: 4 };
 /** Toutes les dépenses annuelles, de la plus urgente à la moins urgente. */
 export function annualsByUrgency(st, ym) {
   return activeAnnuals(st).map((a) => ({ ...a, st: annualStatus(a, ym) }))
@@ -444,7 +528,8 @@ export function annualsByUrgency(st, ym) {
  */
 export function annualPlan(st, ym, budget = Infinity) {
   const list = annualsByUrgency(st, ym);
-  const saving = list.filter((a) => a.st.monthly > 0 && (a.st.monthsLeft > 0 || a.repeat === 'variable'));
+  // les factures variables ne sont pas préparées ici : elles sont comptées le mois de la facture (Obligatoire)
+  const saving = list.filter((a) => a.repeat !== 'variable' && a.st.monthly > 0 && a.st.monthsLeft > 0);
   const need = saving.reduce((s, a) => s + a.st.monthly, 0);
   let left = Math.max(0, budget);
   const parts = [];
@@ -452,7 +537,7 @@ export function annualPlan(st, ym, budget = Infinity) {
     const c = Math.min(a.st.monthly, left);
     if (c > 0) { parts.push({ id: a.id, cents: c }); left -= c; }
   }
-  const dueNow = list.filter((a) => a.st.monthsLeft <= 0 && a.st.missing > 0);
+  const dueNow = list.filter((a) => a.repeat !== 'variable' && a.st.monthsLeft <= 0 && a.st.missing > 0);
   const short = saving.filter((a) => (parts.find((p) => p.id === a.id) || { cents: 0 }).cents < a.st.monthly);
   return {
     list, parts, need, total: parts.reduce((s, p) => s + p.cents, 0), short,
@@ -466,7 +551,7 @@ export function matchAnnual(st, op) {
   const ym = ymOf(op.date);
   const exp = (a) => a.cents || 1;
   const tol = (a) => (a.repeat === 'variable' ? 0.4 : 0.2);
-  return activeAnnuals(st).filter((a) => Math.abs(monthsBetween(ym, a.due)) <= 1 && Math.abs(op.cents - exp(a)) <= exp(a) * tol(a))
+  return activeAnnuals(st).filter((a) => a.repeat !== 'variable' && Math.abs(monthsBetween(ym, a.due)) <= 1 && Math.abs(op.cents - exp(a)) <= exp(a) * tol(a))
     .sort((x, y) => Math.abs(op.cents - exp(x)) / exp(x) - Math.abs(op.cents - exp(y)) / exp(y))[0] || null;
 }
 /** Payer une dépense annuelle : la cagnotte paie ce qu'elle peut, le reste pèse sur le mois. Modifie a et op. */

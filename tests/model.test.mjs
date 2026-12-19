@@ -14,7 +14,7 @@ test('impôt : salarié seul, décote comprise', () => {
 test('migration du prototype : rien ne se perd', () => {
   const ops = [{ id: 'a', date: '2026-12-18', cents: 4280, origin: 'raccourci' }, { id: 'b', date: '2026-12-18', cents: 180000, sens: 'in', origin: 'manuel' }];
   const { st, fixed } = M.migrateState(null, ops);
-  assert.equal(st.v, 4);
+  assert.equal(st.v, 5);
   assert.equal(ops[0].sens, 'out');
   assert.equal(ops[1].kind, 'revenu');
   assert.equal(fixed.length, 2);
@@ -150,7 +150,7 @@ test('migration vers le format 3 : dépenses annuelles ajoutées sans rien perdr
   const old = M.defaultState(new Date('2026-12-01'));
   old.v = 2; delete old.annuals; delete old.flags; delete old.plan.annual; old.profile.salary = 123400;
   const { st } = M.migrateState(old, []);
-  assert.equal(st.v, 4);
+  assert.equal(st.v, 5);
   assert.deepEqual(st.annuals, []);
   assert.equal(st.plan.annual, 0);
   assert.equal(st.profile.salary, 123400);
@@ -181,16 +181,73 @@ test('factures variables : périodes irrégulières, part fixe, date de prélèv
   const s = M.annualStatus(a, '2026-12');
   assert.equal(s.next, 36000);
   assert.equal(s.monthsLeft, 1);
-  assert.equal(s.level, 'urgent');
-  // la facture prélevée devient payée ; la suivante est prévue
-  const op = { id: 'o', date: '2027-01-02', cents: 36000, sens: 'out' };
-  assert.equal(M.matchAnnual({ annuals: [a] }, op).id, 'g');
-  M.payAnnual(a, op);
+  assert.equal(s.level, 'facture');
+  assert.equal(s.monthly, 0); // pas de mise de côté : comptée le mois de la facture
+  // une facture variable n'est plus proposée comme « dépense annuelle » au classement
+  assert.equal(M.matchAnnual({ annuals: [a] }, { date: '2027-01-02', cents: 36000, sens: 'out' }), null);
+  // la facture prélevée devient une vraie facture ; la suivante est prévue
+  M.recordBill(a, next[0], 36000);
   assert.equal(a.bills.find((b) => b.from === '2026-10-09').paid, true);
   assert.equal(a.cents, winter);
-  M.unpayAnnual(a, op);
-  assert.equal(a.bills.find((b) => b.from === '2026-10-09').paid, false);
-  assert.equal(a.due, '2027-01');
+});
+
+test('gaz : compté seulement le mois de la facture, au montant complet, et ajouté tout seul', () => {
+  const st = M.defaultState(new Date('2026-12-01'));
+  st.profile.salary = 200000;
+  st.recurrents.push({ id: 'r1', label: 'Forfait', cents: 2000, day: 5, cat: 'mobile', active: true, since: '2026-12' });
+  st.annuals.push({ id: 'g', name: 'Gaz et électricité', repeat: 'variable', fixed: 3500, active: true, cat: 'gaz', autoFrom: '2026-12', bills: [
+    { from: '2026-01-07', to: '2026-04-07', cents: 48000, billed: '2026-04-20', paid: true },
+    { from: '2026-04-08', to: '2026-06-08', cents: 9000, billed: '2026-06-09', paid: true },
+    { from: '2026-06-09', to: '2026-08-08', cents: 7100, billed: '2026-09-11', paid: true },
+    { from: '2026-08-09', to: '2026-10-08', cents: 7700, billed: '2026-10-15', paid: true },
+    { from: '2026-10-09', to: '2026-12-08', cents: 29000, billed: '2027-01-02', paid: false },
+  ] });
+  const gaz = st.cats.find((c) => c.id === 'gaz');
+  // décembre : pas de facture ; janvier : 290 € + 2 × 35 € = 360 €, en entier
+  assert.equal(M.quotaOf(st, gaz, '2026-12'), 0);
+  assert.equal(M.quotaOf(st, gaz, '2027-01'), 36000);
+  assert.equal(M.quotaOf(st, gaz, '2027-03'), 0); // février a la facture suivante (prévue), mars rien
+  // l'arbre de janvier montre la facture complète sous Obligatoire, rien dans Dépenses annuelles
+  const tree = M.moneyTree(st, [], '2027-01');
+  const ob = tree.parts.find((p) => p.id === 'oblig');
+  assert.equal(ob.children.find((c) => c.cat === 'gaz').cents, 36000);
+  assert.equal(tree.parts.find((p) => p.id === 'annuel'), undefined);
+  assert.equal(M.moneyTree(st, [], '2026-12').parts.find((p) => p.id === 'oblig')?.children.some((c) => c.cat === 'gaz') ?? false, false);
+  // la répartition de janvier réserve la facture, celle de décembre non
+  const jan = M.proposeSplit(st, [], '2027-01'), dec = M.proposeSplit(st, [], '2026-12');
+  assert.equal(jan.billsTotal, 36000);
+  assert.equal(dec.billsTotal, 0);
+  assert.equal(dec.annual, 0);
+  // le 2 janvier, la facture est ajoutée seule, comme le forfait
+  const due = M.dueRecurrents(st, '2027-01-03');
+  const g = due.find((d) => d.op.billOf === 'g');
+  assert.equal(g.op.cents, 36000);
+  assert.equal(g.op.cat, 'gaz');
+  assert.equal(g.op.date, '2027-01-02');
+  assert.ok(due.some((d) => d.op.recId === 'r1'));
+  // les anciennes factures (avant la mise en place) ne sont pas ajoutées
+  assert.equal(M.dueRecurrents(st, '2026-12-19').filter((d) => d.op.billOf).length, 0);
+});
+
+test('format 5 : récurrents reliés aux nouvelles sous-catégories, cagnotte du gaz vers le coussin', () => {
+  const old = M.defaultState(new Date('2026-12-01'));
+  old.v = 4;
+  old.recurrents = [
+    { id: 'a', label: 'Forfait téléphone', cents: 2000, day: 5, cat: 'factures', active: true },
+    { id: 'b', label: 'Box internet', cents: 3000, day: 8, cat: 'factures', active: true },
+    { id: 'c', label: 'Netflix', cents: 1300, day: 2, cat: 'autre', active: true },
+    { id: 'd', label: 'Loyer', cents: 65000, day: 1, cat: 'loyer', active: true },
+    { id: 'e', label: 'Assurance habitation', cents: 1500, day: 1, cat: 'factures', active: true },
+  ];
+  old.annuals = [{ id: 'g', name: 'Gaz et électricité', repeat: 'variable', saved: 12000, active: true, bills: [] }];
+  const { st } = M.migrateState(old, [], new Date('2026-12-19'));
+  const cat = (id) => st.recurrents.find((r) => r.id === id).cat;
+  assert.equal(st.v, 5);
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(cat), ['mobile', 'wifi', 'abonnements', 'loyer', 'factures']);
+  assert.equal(st.annuals[0].cat, 'gaz');
+  assert.equal(st.annuals[0].autoFrom, '2026-12');
+  assert.equal(st.annuals[0].saved, 0);
+  assert.equal(st.envelopes.find((e) => e.id === 'coussin').saved, 12000);
 });
 
 test('format 4 : trois familles, rien ne se perd', () => {
@@ -208,7 +265,7 @@ test('format 4 : trois familles, rien ne se perd', () => {
   const ops = [{ id: '1', date: '2026-11-03', cents: 4500, sens: 'out', cat: 'imprevus' }, { id: '2', date: '2026-11-04', cents: 3000, sens: 'out', cat: 'c-x' }];
   const { st } = M.migrateState(old, ops);
   const fam = (id) => st.cats.find((c) => c.id === id)?.fam;
-  assert.equal(st.v, 4);
+  assert.equal(st.v, 5);
   assert.equal(fam('courses'), 'oblig');
   assert.equal(fam('sorties'), 'loisirs');
   assert.equal(fam('cadeaux'), 'loisirs');
