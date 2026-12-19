@@ -6,6 +6,8 @@ Adresse (ne doit jamais changer, les données y sont liées) : https://footballe
 
 ## Fichiers
 - `index.html` : coquille et styles · `app.js` : écrans et parcours · `model.js` : calculs (budget, répartition, épargne, impôts, coach), sans DOM
+- Dépenses annuelles (onglet Annuel) : chaque facture annuelle a une échéance et une cagnotte ; `annualPlan` dans `model.js` décide chaque mois combien mettre de côté, la plus urgente d’abord, avant l’épargne
+- Arbre de l’argent : schéma en flux salaire → parts → postes (`moneyTree` dans `model.js`, dessin `sankey` dans `app.js`)
 - `content.js` : catégories, barème d’impôt, leçons, questionnaire, lexique (à mettre à jour chaque année)
 - `vault.js` : IndexedDB + AES-GCM 256, clé déverrouillée par Face ID (passkey PRF) ou le code de secours de 6 mots ; sauvegardes
 - `parse.js` : lecture de `paiements.txt` (lignes `date;montant[;eclair]`) et doublons
