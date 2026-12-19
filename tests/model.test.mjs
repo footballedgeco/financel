@@ -14,7 +14,7 @@ test('impôt : salarié seul, décote comprise', () => {
 test('migration du prototype : rien ne se perd', () => {
   const ops = [{ id: 'a', date: '2026-12-18', cents: 4280, origin: 'raccourci' }, { id: 'b', date: '2026-12-18', cents: 180000, sens: 'in', origin: 'manuel' }];
   const { st, fixed } = M.migrateState(null, ops);
-  assert.equal(st.v, 3);
+  assert.equal(st.v, 4);
   assert.equal(ops[0].sens, 'out');
   assert.equal(ops[1].kind, 'revenu');
   assert.equal(fixed.length, 2);
@@ -59,12 +59,12 @@ test('virement entre ses comptes : sortie et entrée du même montant', () => {
   assert.equal(M.findTransferPair([out, inc], inc).id, 'o');
 });
 
-test('épargne : impôts, puis coussin, puis projets', () => {
+test('épargne : impôts, puis imprévus, puis coussin, puis projets', () => {
   const s = st0();
   M.applySplit(s, M.proposeSplit(s, [], '2026-12', 0), '2026-12');
   s.envelopes.push({ id: 'p', kind: 'projet', name: 'Vacances', target: 95000, date: '2027-07-01', saved: 0 });
   const plan = M.savingsPlan(s, [], '2026-12', 8500);
-  assert.deepEqual(plan.parts.map((p) => p.id), ['impots', 'coussin']);
+  assert.deepEqual(plan.parts.map((p) => p.id), ['impots', 'imprevus', 'coussin']);
   M.env(s, 'coussin').saved = 10000000;
   assert.ok(M.savingsPlan(s, [], '2026-12', 0).parts.some((p) => p.id === 'p'));
 });
@@ -118,7 +118,7 @@ test('répartition : les dépenses annuelles passent avant l’épargne, et la c
   s.annuals = [{ id: 'a', name: 'Assurance', cents: 30000, due: '2027-03', saved: 0, repeat: 'annuel', active: true }];
   const split = M.proposeSplit(s, [], '2026-12', 0);
   assert.equal(split.annual, 10000);
-  assert.equal(split.salary, split.oblig + split.annual + split.saison + split.savings + split.free + (split.salary - split.oblig - split.annual - split.saison - split.savings - split.free));
+  assert.ok(split.oblig + split.loisirs + split.annual + split.savings <= split.salary);
   M.applySplit(s, split, '2026-12');
   const plan = M.savingsPlan(s, [], '2026-12', 0);
   assert.equal(plan.parts[0].id, 'annuel:a');
@@ -150,7 +150,7 @@ test('migration vers le format 3 : dépenses annuelles ajoutées sans rien perdr
   const old = M.defaultState(new Date('2026-12-01'));
   old.v = 2; delete old.annuals; delete old.flags; delete old.plan.annual; old.profile.salary = 123400;
   const { st } = M.migrateState(old, []);
-  assert.equal(st.v, 3);
+  assert.equal(st.v, 4);
   assert.deepEqual(st.annuals, []);
   assert.equal(st.plan.annual, 0);
   assert.equal(st.profile.salary, 123400);
@@ -191,4 +191,54 @@ test('factures variables : périodes irrégulières, part fixe, date de prélèv
   M.unpayAnnual(a, op);
   assert.equal(a.bills.find((b) => b.from === '2026-10-09').paid, false);
   assert.equal(a.due, '2027-01');
+});
+
+test('format 4 : trois familles, rien ne se perd', () => {
+  const old = M.defaultState(new Date('2026-12-01'));
+  // un état 1.1 tel qu'il était (anciennes familles)
+  old.v = 3;
+  old.cats = [
+    { id: 'courses', name: 'Courses', fam: 'facult', quota: 29000 }, { id: 'sorties', name: 'Sorties', fam: 'facult', quota: 11000 },
+    { id: 'abonnements', name: 'Abonnements', fam: 'facult', quota: 7000 }, { id: 'sante', name: 'Santé', fam: 'imprevu', quota: 0 },
+    { id: 'imprevus', name: 'Imprévus', fam: 'imprevu', quota: 0 }, { id: 'autre', name: 'Autre', fam: 'facult', quota: 3500 },
+    { id: 'loyer', name: 'Loyer', fam: 'oblig', quota: 65000 }, { id: 'cadeaux', name: 'Cadeaux et fêtes', fam: 'saison', quota: 6000 },
+    { id: 'vacances', name: 'Vacances', fam: 'saison', quota: 10000 }, { id: 'c-x', name: 'Coiffeur', fam: 'facult', quota: 2000 },
+  ];
+  old.envelopes = [{ id: 'coussin', kind: 'coussin', name: 'Coussin pour imprévus', saved: 50000, target: 0 }, { id: 'impots', kind: 'impots', name: 'Impôts de septembre', saved: 0 }, { id: 'invest', kind: 'invest', name: 'Investir sur le long terme', saved: 0 }];
+  const ops = [{ id: '1', date: '2026-11-03', cents: 4500, sens: 'out', cat: 'imprevus' }, { id: '2', date: '2026-11-04', cents: 3000, sens: 'out', cat: 'c-x' }];
+  const { st } = M.migrateState(old, ops);
+  const fam = (id) => st.cats.find((c) => c.id === id)?.fam;
+  assert.equal(st.v, 4);
+  assert.equal(fam('courses'), 'oblig');
+  assert.equal(fam('sorties'), 'loisirs');
+  assert.equal(fam('cadeaux'), 'loisirs');
+  assert.equal(fam('c-x'), 'loisirs');
+  assert.equal(fam('imprevus'), 'oblig'); // utilisée par un paiement : gardée
+  assert.equal(fam('vacances'), undefined); // jamais utilisée : devient l'enveloppe Voyage
+  assert.equal(st.envelopes.find((e) => e.id === 'voyage').monthly, 10000);
+  assert.equal(st.envelopes.find((e) => e.id === 'coussin').saved, 50000);
+  assert.equal(st.envelopes.find((e) => e.id === 'coussin').name, 'Coussin de sécurité');
+  assert.ok(st.envelopes.find((e) => e.id === 'imprevus'));
+  assert.ok(st.cats.find((c) => c.id === 'gaz' && c.fam === 'oblig'));
+  assert.ok(st.cats.every((c) => c.fam === 'oblig' || c.fam === 'loisirs'));
+  assert.equal(st.cats.find((c) => c.id === 'courses').quota, 29000);
+});
+
+test('il te reste : obligatoire + loisirs, le loyer pas encore passé est réservé', () => {
+  const s = st0();
+  s.recurrents.push({ id: 'r', label: 'Loyer', cents: 65000, day: 5, cat: 'loyer', active: true, since: '2026-12' });
+  const split = M.proposeSplit(s, [], '2026-12', 0);
+  M.applySplit(s, split, '2026-12');
+  assert.equal(s.cats.find((c) => c.id === 'loyer').quota, 65000);
+  assert.ok(s.cats.find((c) => c.id === 'courses').quota > 0);
+  const sum = M.monthSummary(s, [], '2026-12', '2026-12-02');
+  assert.equal(sum.reste, sum.freeQuota - 65000); // le loyer du 5 n'est pas disponible
+  // une dépense payée avec l'épargne Imprévus ne touche pas au budget
+  const e = M.env(s, 'imprevus'); e.saved = 10000;
+  const op = { id: 'x', date: '2026-12-03', cents: 4000, sens: 'out' };
+  M.payFromEnvelope(e, op);
+  assert.equal(e.saved, 6000);
+  assert.equal(M.monthSummary(s, [op], '2026-12', '2026-12-04').reste, sum.reste);
+  const plan = M.savingsPlan(s, [], '2026-12', 0);
+  assert.equal(plan.parts.find((p) => p.id === 'imprevus').cents, 3000);
 });

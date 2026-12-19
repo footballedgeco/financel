@@ -1,9 +1,9 @@
 // Logique pure de FinanceL : aucun accès au DOM ni au stockage, tout se teste avec Node.
 // Montants en centimes (entiers). Dates « AAAA-MM-JJ », mois « AAAA-MM ».
 
-import { DEFAULT_CATS, LOAN_CAT, TAX, QUICK_CATS } from './content.js';
+import { DEFAULT_CATS, DEFAULT_ENVELOPES, LOAN_CAT, TAX, QUICK_CATS } from './content.js';
 
-export const STATE_VERSION = 3;
+export const STATE_VERSION = 4;
 
 // ---------- dates ----------
 const pad = (n) => String(n).padStart(2, '0');
@@ -42,11 +42,7 @@ export function defaultState(now = new Date()) {
     plan: { savings: 0, annual: 0 }, // épargne et dépenses annuelles mensuelles prévues par la répartition
     annuals: [], // dépenses annuelles {id, name, cents, due:'AAAA-MM', repeat:'annuel'|'une-fois', saved, active}
     flags: {}, // découvertes déjà montrées (nouveautés)
-    envelopes: [
-      { id: 'coussin', kind: 'coussin', name: 'Coussin pour imprévus', saved: 0, target: 0 },
-      { id: 'impots', kind: 'impots', name: 'Impôts de septembre', saved: 0 },
-      { id: 'invest', kind: 'invest', name: 'Investir sur le long terme', saved: 0 },
-    ],
+    envelopes: DEFAULT_ENVELOPES.map((e) => ({ ...e })),
     debts: [], // {id, dir:'owed'|'owe', who, cents, paid, createdAt, remindDays, monthly, done, opId}
     payslips: {}, // « AAAA-MM » → { net, pas }
     tax: { avis: {}, paid: {}, rate: null },
@@ -62,6 +58,7 @@ export function migrateState(st, ops, now = new Date()) {
   if (!st) st = defaultState(now); // format 1 (prototype) : pas d'état, seulement des opérations
   if (!st.v || st.v < 2) st = { ...defaultState(now), ...st, v: 2 };
   if (st.v < 3) st.v = 3; // format 3 : dépenses annuelles (complétées ci-dessous)
+  if (st.v < 4) { migrateFamilies(st, ops); st.v = 4; } // format 4 : Obligatoire / Loisirs / Épargne
   // champs ajoutés plus tard : on complète sans écraser
   const base = defaultState(now);
   for (const k of Object.keys(base)) if (st[k] === undefined) st[k] = base[k];
@@ -69,7 +66,7 @@ export function migrateState(st, ops, now = new Date()) {
   for (const k of Object.keys(base.invest)) if (st.invest[k] === undefined) st.invest[k] = base.invest[k];
   for (const k of Object.keys(base.tax)) if (st.tax[k] === undefined) st.tax[k] = base.tax[k];
   for (const k of Object.keys(base.plan)) if (st.plan[k] === undefined) st.plan[k] = base.plan[k];
-  for (const e of base.envelopes) if (!st.envelopes.some((x) => x.id === e.id)) st.envelopes.push(e);
+  for (const e of base.envelopes) if (!st.envelopes.some((x) => x.id === e.id) && !(st.removedEnvelopes || []).includes(e.id)) st.envelopes.push(e);
   if (!st.cats.some((c) => c.id === 'autre')) st.cats.push(base.cats.find((c) => c.id === 'autre'));
   // opérations du prototype : sens par défaut
   const fixed = [];
@@ -80,7 +77,44 @@ export function migrateState(st, ops, now = new Date()) {
   return { st, fixed };
 }
 
+/**
+ * Format 3 → 4 : les 4 anciennes familles (obligatoires, libres, saison, imprévus) deviennent
+ * Obligatoire et Loisirs ; Vacances et Imprévus deviennent des enveloppes d'épargne.
+ * Une catégorie déjà utilisée par un paiement n'est jamais supprimée : elle change seulement de famille.
+ */
+function migrateFamilies(st, ops) {
+  const used = new Set(ops.filter((o) => o.cat).map((o) => o.cat));
+  for (const r of st.recurrents || []) used.add(r.cat);
+  const TO_OBLIG = ['courses', 'transport', 'abonnements', 'sante'];
+  const RENAME = { abonnements: 'Abonnements mensuels', factures: 'Assurances et factures', cadeaux: 'Cadeaux' };
+  const vac = st.cats.find((c) => c.id === 'vacances');
+  st.cats = st.cats.filter((c) => {
+    if (c.id === 'vacances' || c.id === 'imprevus') return used.has(c.id);
+    return true;
+  }).map((c) => {
+    let fam = c.fam;
+    if (TO_OBLIG.includes(c.id) || fam === 'imprevu') fam = 'oblig';
+    else if (fam === 'facult' || fam === 'saison') fam = 'loisirs';
+    const name = RENAME[c.id] && c.name === { abonnements: 'Abonnements', factures: 'Factures et assurances', cadeaux: 'Cadeaux et fêtes' }[c.id] ? RENAME[c.id] : c.name;
+    const d = DEFAULT_CATS.find((x) => x.id === c.id);
+    const out = { ...c, fam, name, w: d ? d.w : (c.w ?? 5) };
+    delete out.share;
+    return out;
+  });
+  for (const d of DEFAULT_CATS) if (!st.cats.some((c) => c.id === d.id)) st.cats.push({ ...d, quota: 0 });
+  // enveloppes : le coussin garde son argent ; Imprévus et Voyage arrivent (Voyage reprend le montant mensuel des vacances)
+  const cou = st.envelopes.find((e) => e.id === 'coussin');
+  if (cou && cou.name === 'Coussin pour imprévus') cou.name = 'Coussin de sécurité';
+  const inv = st.envelopes.find((e) => e.id === 'invest');
+  if (inv && inv.name === 'Investir sur le long terme') inv.name = 'Investissement';
+  for (const e of DEFAULT_ENVELOPES) if (!st.envelopes.some((x) => x.id === e.id)) {
+    st.envelopes.push({ ...e, monthly: e.id === 'voyage' ? (vac ? vac.quota || 0 : 0) : e.monthly });
+  }
+}
+
 export const catById = (st, id) => st.cats.find((c) => c.id === id);
+export const SPEND_FAMS = ['oblig', 'loisirs'];
+export const isSpendCat = (c) => !!c && SPEND_FAMS.includes(c.fam);
 export function ensureLoanCat(st) {
   if (!catById(st, LOAN_CAT.id)) st.cats.push({ ...LOAN_CAT, quota: 0 });
 }
@@ -107,7 +141,8 @@ export function findTransferPair(ops, op) {
 export function quickCats(st, ops) {
   const n = new Map();
   for (const o of ops) if (isExpense(o) && o.cat && o.origin !== 'recurrent') n.set(o.cat, (n.get(o.cat) || 0) + 1);
-  const usable = st.cats.filter((c) => c.id !== 'autre' && c.fam !== 'oblig');
+  const fixedOnly = new Set(st.recurrents.filter((r) => r.active).map((r) => r.cat));
+  const usable = st.cats.filter((c) => c.id !== 'autre' && isSpendCat(c) && !fixedOnly.has(c.id));
   const ranked = usable.filter((c) => n.get(c.id)).sort((a, b) => n.get(b.id) - n.get(a.id)).map((c) => c.id);
   for (const id of QUICK_CATS) if (!ranked.includes(id) && catById(st, id)) ranked.push(id);
   for (const c of usable) if (!ranked.includes(c.id)) ranked.push(c.id);
@@ -165,40 +200,35 @@ export function monthSummary(st, ops, ym, today) {
   const reserve = (st.months[ym] && st.months[ym].annualReserve) || 0; // déjà retiré des libres à la répartition
   const annualHit = Math.max(0, annualOverflow - reserve);
   const income = inMonth.filter(isIncome).reduce((s, o) => s + o.cents, 0);
+  // un paiement fixe pas encore passé ce mois-ci est déjà réservé : il ne fait pas partie de « Il te reste »
+  const isNow = today && today.startsWith(ym);
+  const recReserve = {};
+  for (const r of st.recurrents) if (r.active && isNow) recReserve[r.cat] = (recReserve[r.cat] || 0) + r.cents;
   const cats = st.cats.map((c) => {
     const q = quotaOf(st, c, ym);
     const s = spent[c.id] || 0;
-    return { ...c, quota: q, spent: s, left: q - s, light: light(s, q), pct: q ? Math.round((s / q) * 100) : 0 };
+    const used = Math.max(s, recReserve[c.id] || 0);
+    return { ...c, quota: q, spent: s, used, left: q - s, light: light(s, q), pct: q ? Math.round((s / q) * 100) : 0 };
   });
-  const free = cats.filter((c) => c.fam === 'facult');
+  const free = cats.filter(isSpendCat); // toutes les dépenses du mois : obligatoire + loisirs
   const freeQuota = free.reduce((s, c) => s + c.quota, 0);
-  const freeSpent = free.reduce((s, c) => s + c.spent, 0) + pending + annualHit; // « à classer » compte comme dépensé, par prudence
+  const freeSpent = free.reduce((s, c) => s + c.used, 0) + pending + annualHit; // « à classer » compte comme dépensé, par prudence
   const reste = freeQuota - freeSpent;
   const dim = daysInMonth(ym);
   const day = today && today.startsWith(ym) ? Number(today.slice(8, 10)) : dim;
   const daysLeft = dim - day + 1;
   const oblig = cats.filter((c) => c.fam === 'oblig');
-  const imprevu = cats.filter((c) => c.fam === 'imprevu');
+  const loisirs = cats.filter((c) => c.fam === 'loisirs');
+  const fam = (list) => ({ quota: list.reduce((s, c) => s + c.quota, 0), spent: list.reduce((s, c) => s + c.spent, 0) });
   return {
-    ym, cats, free, oblig, imprevu,
-    saison: cats.filter((c) => c.fam === 'saison'),
+    ym, cats, free, oblig, loisirs, famOblig: fam(oblig), famLoisirs: fam(loisirs),
     freeQuota, freeSpent, pending, reste, income, daysLeft, annualOverflow,
     annualPaid: annualOps.reduce((s, o) => s + o.cents, 0),
+    savingsUsed: inMonth.filter((o) => o.kind === 'epargne').reduce((s, o) => s + o.cents, 0),
     perDay: daysLeft > 0 ? Math.floor(Math.max(0, reste) / daysLeft) : 0,
     light: light(freeSpent, freeQuota),
-    obligQuota: oblig.reduce((s, c) => s + c.quota, 0),
-    obligSpent: oblig.reduce((s, c) => s + c.spent, 0),
-    imprevuSpent: imprevu.reduce((s, c) => s + c.spent, 0),
     expenses: inMonth.filter(isExpense).reduce((s, o) => s + o.cents, 0),
   };
-}
-
-/** Pot d'une dépense de saison : provisions mensuelles depuis janvier − dépenses de l'année. */
-export function seasonPot(st, ops, cat, today) {
-  const y = today.slice(0, 4);
-  const m = Number(today.slice(5, 7));
-  const spent = live(ops).filter((o) => isExpense(o) && o.cat === cat.id && o.date.startsWith(y)).reduce((s, o) => s + o.cents, 0);
-  return { provided: (cat.quota || 0) * m, spent, left: (cat.quota || 0) * m - spent };
 }
 
 /** Proposition « on les prend sur… » pour une catégorie dépassée. */
@@ -206,7 +236,8 @@ export function overspendFix(sum) {
   const over = sum.free.filter((c) => c.spent > c.quota && c.quota > 0).sort((a, b) => (b.spent - b.quota) - (a.spent - a.quota))[0];
   if (!over) return null;
   const need = over.spent - over.quota;
-  const from = sum.free.filter((c) => c.id !== over.id && c.left >= need).sort((a, b) => b.left - a.left)[0];
+  // on ne prend que sur les loisirs : l'obligatoire ne se rogne pas
+  const from = sum.loisirs.filter((c) => c.id !== over.id && c.left >= need).sort((a, b) => b.left - a.left)[0];
   return { over, need, from: from || null };
 }
 
@@ -215,17 +246,13 @@ export function overspendFix(sum) {
 export function proposeSplit(st, ops, ym, taxMonthly = 0) {
   const salary = st.profile.salary || 0;
   const quotas = {};
-  // 1. obligatoires = paiements récurrents (ou montant déjà réglé à la main)
-  let oblig = 0;
-  for (const c of st.cats.filter((c) => c.fam === 'oblig')) {
-    const q = recMonthly(st, c.id) || c.quota || 0;
-    quotas[c.id] = q; oblig += q;
-  }
-  // récurrents rangés dans une catégorie libre (ex. abonnements) : au moins leur montant
-  const freeFloor = {};
-  for (const c of st.cats.filter((c) => c.fam === 'facult')) freeFloor[c.id] = recMonthly(st, c.id);
-  let available = Math.max(0, salary - oblig - taxMonthly);
-  // 2. dépenses annuelles : une facture datée ne se négocie pas, elle passe avant la saison et l'épargne
+  const spendCats = st.cats.filter(isSpendCat);
+  // 1. paiements fixes (loyer, forfaits, abonnements…) : leur montant, d'office
+  const fixedOf = {};
+  let fixed = 0;
+  for (const c of spendCats) { fixedOf[c.id] = recMonthly(st, c.id); fixed += fixedOf[c.id]; }
+  let available = Math.max(0, salary - fixed - taxMonthly);
+  // 2. dépenses annuelles : une facture datée ne se négocie pas, elle passe avant l'épargne
   //    (ce qui tombe ce mois-ci sans être prêt est réservé aussi : c'est le mois qui le paiera)
   const ann = annualPlan(st, ym, Infinity);
   const annualDueNow = Math.min(ann.dueNowMissing, available);
@@ -233,35 +260,30 @@ export function proposeSplit(st, ops, ym, taxMonthly = 0) {
   const annualSave = Math.min(ann.need, available);
   available -= annualSave;
   const annual = annualSave + annualDueNow;
-  // 3. saison : quelques % du salaire, lissés sur l'année
-  let saison = 0;
-  for (const c of st.cats.filter((c) => c.fam === 'saison')) {
-    const q = Math.min(c.quota || roundTo(salary * (c.share || 3) / 100, 500), Math.max(0, available - saison));
-    quotas[c.id] = q; saison += q;
-  }
-  // 4. épargne : 20 % du salaire, moins si le reste est trop serré (les dépenses annuelles en retard la réduisent d'abord)
+  // 3. épargne : 20 % du salaire, moins si le reste est trop serré (les dépenses annuelles en retard la réduisent d'abord)
   let savings = roundTo(salary * 0.2, 1000);
-  if (available - saison - savings < salary * 0.25) savings = Math.max(0, roundTo((available - saison) * 0.2, 1000));
-  // 5. libres = le reste, réparti selon les habitudes (2 mois connus) ou les poids de départ
-  const freeTotal = Math.max(0, available - saison - savings);
-  const free = st.cats.filter((c) => c.fam === 'facult');
+  if (available - savings < salary * 0.3) savings = Math.max(0, roundTo(available * 0.2, 1000));
+  // 4. le reste se partage entre les catégories sans paiement fixe (courses, transport, loisirs…),
+  //    selon tes habitudes (2 mois connus) ou les poids de départ
+  const pool = Math.max(0, available - savings);
+  const varCats = spendCats.filter((c) => !fixedOf[c.id]);
   const hist = [addMonths(ym, -1), addMonths(ym, -2)];
   const known = hist.every((m) => live(ops).some((o) => o.date.startsWith(m)));
   const weights = {};
-  for (const c of free) {
+  for (const c of varCats) {
     if (known) {
-      const s = live(ops).filter((o) => isExpense(o) && o.cat === c.id && hist.some((m) => o.date.startsWith(m))).reduce((a, o) => a + o.cents, 0) / 2;
-      weights[c.id] = Math.max(s, 1);
-    } else weights[c.id] = c.w || 5;
+      const sp = live(ops).filter((o) => isExpense(o) && o.cat === c.id && o.origin !== 'recurrent' && hist.some((m) => o.date.startsWith(m))).reduce((x, o) => x + o.cents, 0) / 2;
+      weights[c.id] = sp;
+    } else weights[c.id] = c.w || 0;
   }
-  const wSum = Object.values(weights).reduce((a, b) => a + b, 0) || 1;
-  let given = 0;
-  for (const c of free) {
-    const q = Math.max(freeFloor[c.id], roundTo(freeTotal * weights[c.id] / wSum, 500));
-    quotas[c.id] = q; given += q;
+  const wSum = Object.values(weights).reduce((x, y) => x + y, 0);
+  for (const c of spendCats) {
+    const share = wSum && weights[c.id] ? roundTo(pool * weights[c.id] / wSum, 500) : 0;
+    quotas[c.id] = fixedOf[c.id] + share;
   }
-  for (const c of st.cats.filter((c) => c.fam === 'imprevu')) quotas[c.id] = 0;
-  return { salary, oblig, taxMonthly, annual, annualSave, annualDueNow, annualNeed: ann.need, saison, savings, free: given, quotas, basedOnHabits: known };
+  const sumFam = (f) => spendCats.filter((c) => c.fam === f).reduce((x, c) => x + quotas[c.id], 0);
+  const oblig = sumFam('oblig'), loisirs = sumFam('loisirs');
+  return { salary, oblig, loisirs, free: oblig + loisirs, taxMonthly, annual, annualSave, annualDueNow, annualNeed: ann.need, savings, quotas, basedOnHabits: known };
 }
 const roundTo = (cents, step) => Math.max(0, Math.round(cents / step) * step);
 
@@ -481,6 +503,15 @@ export function unpayAnnual(a, op) {
 }
 
 // ---------- épargne ----------
+/** Une dépense payée avec une enveloppe d'épargne (imprévu, voyage…) : hors budget, l'enveloppe baisse. */
+export function payFromEnvelope(e, op) {
+  op.kind = 'epargne'; op.envId = e.id; delete op.cat;
+  e.saved = Math.max(0, (e.saved || 0) - op.cents);
+}
+export function unpayFromEnvelope(e, op) {
+  if (e) e.saved = (e.saved || 0) + op.cents;
+  delete op.kind; delete op.envId;
+}
 export const env = (st, id) => st.envelopes.find((e) => e.id === id);
 export function cushionTarget(st) {
   const oblig = st.cats.filter((c) => c.fam === 'oblig').reduce((s, c) => s + (c.quota || 0), 0);
@@ -499,6 +530,11 @@ export function savingsPlan(st, ops, ym, taxMonthly) {
   const ann = annualPlan(st, ym, st.plan.annual === undefined ? Infinity : st.plan.annual);
   for (const p of ann.parts) parts.push({ id: 'annuel:' + p.id, annual: p.id, cents: p.cents });
   let rest = st.plan.savings || 0;
+  // sous-catégories d'épargne à montant fixe (imprévus, voyage…) d'abord
+  for (const p of st.envelopes.filter((e) => e.kind === 'pot' && e.monthly > 0)) {
+    const want = Math.min(rest, p.target ? Math.max(0, Math.min(p.monthly, p.target - p.saved)) : p.monthly);
+    if (want > 0) { parts.push({ id: p.id, cents: want }); rest -= want; }
+  }
   const c = env(st, 'coussin');
   const cTarget = c.target || cushionTarget(st);
   const cNeed = Math.max(0, cTarget - c.saved);
@@ -517,6 +553,7 @@ export function savingsPlan(st, ops, ym, taxMonthly) {
 export function envelopeAdvice(e, ym) {
   if (e.kind === 'coussin') return { where: 'Livret', text: 'Garde-le disponible, sur un livret A ou LDDS : il doit pouvoir payer un imprévu demain, sans risque de baisse.' };
   if (e.kind === 'impots') return { where: 'Livret', text: 'Cet argent sera prélevé à partir de septembre. Il reste sur un livret, disponible.' };
+  if (e.kind === 'pot') return { where: 'Livret', text: 'Une cagnotte à dépenser quand il le faut : garde-la sur un livret, disponible tout de suite. Quand tu t’en sers, classe le paiement « Payé avec mon épargne ».' };
   if (e.kind === 'invest') return { where: 'Placement long terme', text: 'Argent dont tu n’auras pas besoin avant 8 ans ou plus : il peut être investi, une fois le coussin plein.' };
   const n = e.date ? monthsBetween(ym, ymOf(e.date)) : null;
   if (n !== null && n < 60) return { where: 'Livret', text: `Ton projet arrive dans ${n <= 1 ? 'moins de 2 mois' : n + ' mois'} : garde cet argent sur un livret. Investi, il pourrait avoir baissé au moment d’en avoir besoin.` };
@@ -680,12 +717,11 @@ export function moneyTree(st, ops, ym, taxMonthly = 0) {
   if (reserve > 0) annualKids.push(leaf('ann:now', 'À payer ce mois-ci', reserve));
   const savingKids = plan.parts.filter((p) => p.id !== 'impots' && !p.annual).map((p) => leaf('env:' + p.id, envName(p.id), p.cents, { env: p.id }));
   const parts = [
-    { id: 'oblig', label: 'Obligatoires', children: catsOf('oblig') },
+    { id: 'oblig', label: 'Obligatoire', children: catsOf('oblig') },
     { id: 'impots', label: 'Impôts', children: taxMonthly > 0 ? [leaf('env:impots', 'Solde de septembre', taxMonthly, { env: 'impots' })] : [] },
     { id: 'annuel', label: 'Dépenses annuelles', children: annualKids },
-    { id: 'saison', label: 'Dépenses de saison', children: catsOf('saison') },
     { id: 'epargne', label: 'Épargne', children: savingKids },
-    { id: 'facult', label: 'Dépenses libres', children: catsOf('facult') },
+    { id: 'loisirs', label: 'Loisirs', children: catsOf('loisirs') },
   ].map((p) => ({ ...p, cents: p.children.reduce((s, c) => s + c.cents, 0) })).filter((p) => p.cents > 0);
   const used = parts.reduce((s, p) => s + p.cents, 0);
   if (salary > used) parts.push({ id: 'marge', label: 'Marge sur le compte', cents: salary - used, children: [leaf('marge', 'Non attribué', salary - used)] });
