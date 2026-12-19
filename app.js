@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -162,6 +162,7 @@ let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenAt = Date.now();
   else if (hiddenAt && Date.now() - hiddenAt > AUTO_LOCK_MS && V.isUnlocked()) doLock();
+  else if (V.isUnlocked() && ST) applyRecurrents().then(() => render(true)).catch(() => {}); // un nouveau jour a pu passer
 });
 
 // =====================================================================
@@ -215,7 +216,10 @@ async function deleteOp(op) {
   OPS = OPS.filter((o) => o.id !== op.id);
 }
 async function applyRecurrents() {
-  const due = M.dueRecurrents(ST, today());
+  // un paiement récurrent changé de sous-catégorie : celui de ce mois-ci suit
+  const moved = M.syncRecurrentOps(ST, OPS, thisMonth());
+  if (moved.length) await saveOps(moved);
+  const due = M.dueRecurrents(ST, today(), OPS);
   if (!due.length) return;
   const now = new Date().toISOString();
   const list = due.map((d) => ({ ...d.op, createdAt: now }));
@@ -670,6 +674,7 @@ async function removeOp(op) {
     [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]);
   if (!r) return;
   if (op.kind === 'annuel') { releaseAnnual(op); await saveState(); }
+  if (op.recId) { ST.recDone[`${op.recId}|${op.date.slice(0, 7)}`] = 'deleted'; await saveState(); } // supprimé exprès : on ne le remet pas
   if (op.origin === 'raccourci' || op.origin === 'eclair') { op.ignored = true; await saveOps([op]); } // gardé caché : le fichier ne le recrée pas
   else await deleteOp(op);
   if (op.recId) toast('Supprimé. Le paiement récurrent continue les autres mois.'); else toast('Supprimé.');
@@ -950,6 +955,13 @@ S.recEdit = ({ id, cat: catPreset }) => {
       if (!lab.value.trim() || !cents) return toast('Indique un nom et un montant.');
       const isNew = !id;
       Object.assign(r, { label: lab.value.trim(), cents, day: d, cat: cat.value });
+      // le paiement déjà ajouté ce mois-ci suit la modification
+      const cur = OPS.find((o) => o.recId === r.id && !o.ignored && o.date.startsWith(thisMonth()));
+      if (cur) {
+        const date = `${thisMonth()}-${String(Math.min(d, M.daysInMonth(thisMonth()))).padStart(2, '0')}`;
+        if (date > today()) { await deleteOp(cur); delete ST.recDone[`${r.id}|${thisMonth()}`]; } // son jour n'est pas encore arrivé
+        else { Object.assign(cur, { cat: r.cat, cents, label: r.label, date }); await saveOps([cur]); }
+      }
       if (isNew) { r.id = uid(); r.since = thisMonth(); ST.recurrents.push(r); }
       // un récurrent fixe le montant attendu de sa sous-catégorie ; l'ancienne le perd s'il a changé de place
       const c = M.catById(ST, r.cat);
@@ -1013,6 +1025,18 @@ S.budget = () => {
 function famCard(fam, list, tot, ym, isNow, statusTxt) {
   const F = C.FAMILIES[fam];
   const rows = list.filter((c) => c.quota || c.spent);
+  const recs = M.recStatus(ST, OPS, ym, today());
+  const dd = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
+  /** Ce que disent les paiements récurrents d'une sous-catégorie ce mois-ci. */
+  const recTxt = (c) => {
+    const mine = recs.filter((x) => x.r.cat === c.id);
+    if (!mine.length) return null;
+    const todo = mine.filter((x) => x.state === 'prevu');
+    if (todo.length) return { lt: 'ok', t: `${todo.map((x) => `${x.r.label} : prévu le ${dd(x.date)}`).join(' · ')}${mine.length > todo.length ? ' · le reste est passé ✓' : ''}` };
+    const done = mine.filter((x) => x.state === 'passe');
+    if (done.length) return { lt: 'ok', t: done.length === 1 ? `Prélevé le ${dd(done[0].date)} ✓` : 'Paiements fixes passés ✓' };
+    return { lt: 'ok', t: 'Paiement fixe supprimé ce mois-ci' };
+  };
   return h('section', { class: 'card famcard' },
     h('div', { class: 'between' }, h('span', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor(fam)}` }), F.name), h('span', { class: 'amt' }, `${euro(tot.spent)} / ${euro(tot.quota)}`)),
     bar(tot.spent, tot.quota, M.light(tot.spent, tot.quota) === 'ok' ? '' : M.light(tot.spent, tot.quota)),
@@ -1021,7 +1045,8 @@ function famCard(fam, list, tot, ym, isNow, statusTxt) {
       const fixed = M.recMonthly(ST, c.id) + M.billQuota(ST, c.id, ym);
       const paid = fixed && c.quota && c.spent > 0 && c.spent <= c.quota;
       const lt = paid ? 'ok' : c.light;
-      const txt = paid && c.spent === c.quota ? 'Payé ✓' : isNow && c.spent < c.quota && fixed > c.spent ? 'Paiement fixe pas encore passé' : statusTxt(c);
+      const rt = c.spent <= c.quota ? recTxt(c) : null;
+      const txt = rt ? rt.t : paid && c.spent === c.quota ? 'Payé ✓' : isNow && c.spent < c.quota && fixed > c.spent ? 'Paiement fixe pas encore passé' : statusTxt(c);
       return h('button', { class: 'budrow', onclick: () => go('cat', { id: c.id, ym }) },
         h('div', { class: 'between' }, h('span', null, c.name), h('span', { class: 'amt' }, `${euro(c.spent)} / ${euro(c.quota)}`)),
         bar(c.spent, c.quota, lt === 'ok' ? '' : lt),
