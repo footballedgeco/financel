@@ -288,18 +288,70 @@ export function nextDue(month, ym) {
  * level : pret | maintenant | urgent | rattraper | tranquille.
  */
 export function annualStatus(a, ym) {
+  if (a.repeat === 'variable') return variableStatus(a, ym);
   const monthsLeft = monthsBetween(ym, a.due);
   const missing = Math.max(0, a.cents - (a.saved || 0));
   const monthly = missing === 0 ? 0 : monthsLeft > 0 ? ceil100(missing / monthsLeft) : missing;
   const ideal = ceil100(a.cents / 12);
-  let level = 'tranquille';
-  if (missing === 0) level = 'pret';
-  else if (monthsLeft <= 0) level = 'maintenant';
-  else if (monthsLeft <= 2 || monthly > ideal * 1.5) level = 'urgent';
-  else if (monthly > ideal * 1.25) level = 'rattraper';
-  const pct = a.cents ? Math.min(100, Math.round(((a.saved || 0) / a.cents) * 100)) : 100;
-  return { monthsLeft, missing, monthly, ideal, level, pct };
+  return { monthsLeft, missing, monthly, ideal, level: levelOf(missing, monthsLeft, monthly, ideal), pct: a.cents ? Math.min(100, Math.round(((a.saved || 0) / a.cents) * 100)) : 100, next: a.cents };
 }
+function levelOf(missing, monthsLeft, monthly, ideal) {
+  if (missing === 0) return 'pret';
+  if (monthsLeft <= 0) return 'maintenant';
+  if (monthsLeft <= 2 || monthly > ideal * 1.5) return 'urgent';
+  if (monthly > ideal * 1.25) return 'rattraper';
+  return 'tranquille';
+}
+
+// ---------- factures variables (gaz, électricité tous les 2 mois…) ----------
+/**
+ * Montant prévu d'une facture variable pour le mois m : la facture du même mois l'an dernier,
+ * sinon la plus proche dans l'année (même saison), sinon la moyenne des factures connues.
+ */
+export function forecastBill(a, m) {
+  const hist = (a.history || []).filter((x) => x.cents > 0);
+  if (!hist.length) return a.cents || 0;
+  const month = Number(m.slice(5, 7));
+  const dist = (x) => { const d = Math.abs(Number(x.ym.slice(5, 7)) - month); return Math.min(d, 12 - d); };
+  const best = hist.slice().sort((x, y) => dist(x) - dist(y) || y.ym.localeCompare(x.ym));
+  if (dist(best[0]) <= 1) return best[0].cents;
+  return Math.round(hist.reduce((s, x) => s + x.cents, 0) / hist.length);
+}
+/** Prochaines échéances d'une dépense (annuelle ou variable) sur les `horizon` mois à partir de ym. */
+export function schedule(a, ym, horizon = 12) {
+  const out = [];
+  if (a.repeat === 'variable') {
+    const period = a.period || 2;
+    for (let m = a.due; monthsBetween(ym, m) < horizon; m = addMonths(m, period)) out.push({ ym: m, cents: forecastBill(a, m) });
+  } else {
+    for (let m = a.due; monthsBetween(ym, m) < horizon; m = addMonths(m, 12)) {
+      out.push({ ym: m, cents: a.cents });
+      if (a.repeat === 'une-fois') break;
+    }
+  }
+  return out;
+}
+/**
+ * Facture variable : chaque facture est préparée à son vrai montant prévu (plus haut en hiver, plus bas en été),
+ * pendant les mois qui la précèdent. Pas de lissage sur l'année : on voit la grosse facture d'hiver venir.
+ * Si la facture tombe ce mois-ci, on commence déjà à préparer la suivante.
+ */
+function variableStatus(a, ym) {
+  const period = a.period || 2;
+  const sched = schedule(a, ym, 12);
+  const saved = a.saved || 0;
+  const next = sched.length ? sched[0].cents : forecastBill(a, a.due);
+  const monthsLeft = monthsBetween(ym, a.due);
+  const missing = Math.max(0, next - saved);
+  let monthly;
+  if (monthsLeft > 0) monthly = missing ? ceil100(missing / monthsLeft) : 0;
+  else monthly = ceil100(forecastBill(a, addMonths(a.due, period)) / period);
+  const ideal = ceil100(next / period);
+  const level = levelOf(missing, monthsLeft, monthly, ideal);
+  const yearTotal = sched.reduce((s, b) => s + b.cents, 0);
+  return { monthsLeft, missing, monthly, ideal, level, pct: next ? Math.min(100, Math.round((saved / next) * 100)) : 100, next, yearTotal, sched };
+}
+
 const LEVEL_RANK = { maintenant: 0, urgent: 1, rattraper: 2, tranquille: 3, pret: 4 };
 /** Toutes les dépenses annuelles, de la plus urgente à la moins urgente. */
 export function annualsByUrgency(st, ym) {
@@ -314,7 +366,7 @@ export function annualsByUrgency(st, ym) {
  */
 export function annualPlan(st, ym, budget = Infinity) {
   const list = annualsByUrgency(st, ym);
-  const saving = list.filter((a) => a.st.monthsLeft > 0 && a.st.monthly > 0);
+  const saving = list.filter((a) => a.st.monthly > 0 && (a.st.monthsLeft > 0 || a.repeat === 'variable'));
   const need = saving.reduce((s, a) => s + a.st.monthly, 0);
   let left = Math.max(0, budget);
   const parts = [];
@@ -327,15 +379,17 @@ export function annualPlan(st, ym, budget = Infinity) {
   return {
     list, parts, need, total: parts.reduce((s, p) => s + p.cents, 0), short,
     dueNow, dueNowMissing: dueNow.reduce((s, a) => s + a.st.missing, 0),
-    yearTotal: list.reduce((s, a) => s + (a.repeat === 'une-fois' ? 0 : a.cents), 0),
+    yearTotal: list.reduce((s, a) => s + (a.repeat === 'une-fois' ? 0 : a.repeat === 'variable' ? a.st.yearTotal : a.cents), 0),
   };
 }
 /** Une dépense qui ressemble à une dépense annuelle attendue (±20 %, à un mois près). */
 export function matchAnnual(st, op) {
   if (op.sens !== 'out' || op.cents <= 0) return null;
   const ym = ymOf(op.date);
-  return activeAnnuals(st).filter((a) => Math.abs(monthsBetween(ym, a.due)) <= 1 && Math.abs(op.cents - a.cents) <= a.cents * 0.2)
-    .sort((x, y) => Math.abs(op.cents - x.cents) - Math.abs(op.cents - y.cents))[0] || null;
+  const exp = (a) => (a.repeat === 'variable' ? forecastBill(a, a.due) : a.cents);
+  const tol = (a) => (a.repeat === 'variable' ? 0.35 : 0.2);
+  return activeAnnuals(st).filter((a) => Math.abs(monthsBetween(ym, a.due)) <= 1 && Math.abs(op.cents - exp(a)) <= exp(a) * tol(a))
+    .sort((x, y) => Math.abs(op.cents - exp(x)) / exp(x) - Math.abs(op.cents - exp(y)) / exp(y))[0] || null;
 }
 /** Payer une dépense annuelle : la cagnotte paie ce qu'elle peut, le reste pèse sur le mois. Modifie a et op. */
 export function payAnnual(a, op) {
@@ -344,7 +398,15 @@ export function payAnnual(a, op) {
   op.kind = 'annuel'; op.annualId = a.id; op.fromPot = fromPot; op.overflow = op.cents - fromPot;
   delete op.cat;
   op.prevDue = a.due;
-  if (a.repeat === 'une-fois') a.active = false;
+  if (a.repeat === 'variable') {
+    // la vraie facture remplace celle du même mois l'an dernier : la prévision s'affine
+    op.prevHistory = (a.history || []).slice();
+    a.history = (a.history || []).filter((x) => x.ym !== a.due && monthsBetween(x.ym, a.due) < 12);
+    a.history.push({ ym: a.due, cents: op.cents });
+    a.history.sort((x, y) => x.ym.localeCompare(y.ym));
+    a.due = addMonths(a.due, a.period || 2);
+    a.cents = forecastBill(a, a.due);
+  } else if (a.repeat === 'une-fois') a.active = false;
   else a.due = `${Number(a.due.slice(0, 4)) + 1}-${a.due.slice(5, 7)}`;
   a.lastPaid = op.date;
   return { fromPot, overflow: op.cents - fromPot };
@@ -354,9 +416,10 @@ export function unpayAnnual(a, op) {
   if (a) {
     a.saved = (a.saved || 0) + (op.fromPot || 0);
     if (op.prevDue) a.due = op.prevDue;
+    if (op.prevHistory) { a.history = op.prevHistory; a.cents = forecastBill(a, a.due); }
     a.active = true;
   }
-  for (const k of ['kind', 'annualId', 'fromPot', 'overflow', 'prevDue']) delete op[k];
+  for (const k of ['kind', 'annualId', 'fromPot', 'overflow', 'prevDue', 'prevHistory']) delete op[k];
 }
 
 // ---------- épargne ----------
