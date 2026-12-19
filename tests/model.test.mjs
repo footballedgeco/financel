@@ -328,3 +328,43 @@ test('paiements récurrents : le budget les voit, ils suivent leur sous-catégor
   assert.equal(moved.length, 1);
   assert.equal(ops[0].cat, 'c-logement');
 });
+
+test('tableau de bord : factures à venir, mois serrés, catégories qui s’emballent', () => {
+  const st = M.defaultState(new Date('2026-12-01'));
+  st.profile.salary = 150000;
+  st.plan.savings = 20000;
+  for (const c of st.cats) c.quota = 0;
+  st.cats.find((c) => c.id === 'courses').quota = 30000;
+  st.cats.find((c) => c.id === 'shopping').quota = 10000;
+  st.cats.find((c) => c.id === 'restos').quota = 10000;
+  st.cats.find((c) => c.id === 'loyer').quota = 65000;
+  st.recurrents.push({ id: 'loy', label: 'Loyer', cents: 65000, day: 28, cat: 'loyer', active: true, since: '2026-12' });
+  st.annuals.push({ id: 'g', name: 'Gaz et électricité', repeat: 'variable', fixed: 3500, active: true, cat: 'gaz', autoFrom: '2026-12', bills: [
+    { from: '2026-01-07', to: '2026-04-07', cents: 48000, billed: '2026-04-20', paid: true },
+    { from: '2026-04-08', to: '2026-06-08', cents: 9000, billed: '2026-06-09', paid: true },
+    { from: '2026-06-09', to: '2026-08-08', cents: 7100, billed: '2026-09-11', paid: true },
+    { from: '2026-08-09', to: '2026-10-08', cents: 7700, billed: '2026-10-15', paid: true },
+    { from: '2026-10-09', to: '2026-12-08', cents: 29000, billed: '2027-01-02', paid: false },
+  ] });
+  st.annuals.push({ id: 'aa', name: 'Assurance auto', repeat: 'annuel', cents: 30000, due: '2027-01', saved: 0, active: true });
+  // les 30 prochains jours : loyer le 28, gaz le 2 janvier, assurance en janvier
+  const up = M.upcoming(st, [], '2026-12-19', 30);
+  assert.deepEqual(up.map((u) => u.label), ['Loyer', 'Assurance auto', 'Gaz et électricité']);
+  assert.equal(up.find((u) => u.kind === 'bill').cents, 36000);
+  // janvier est serré : gaz 360 € + assurance pas prête, en plus du train de vie habituel
+  const tight = M.tightMonths(st, [], '2026-12-19', 0);
+  const jan = tight.find((t) => t.ym === '2027-01');
+  assert.ok(jan && jan.gap > 0, JSON.stringify(tight));
+  assert.ok(jan.causes.some((c) => c.label === 'Gaz et électricité'));
+  // le 5 du mois, 60 % du shopping déjà parti : ça va trop vite ; restos dépassé
+  const ops = [
+    { id: '1', date: '2026-12-03', cents: 6000, sens: 'out', cat: 'shopping' },
+    { id: '2', date: '2026-12-04', cents: 12000, sens: 'out', cat: 'restos' },
+  ];
+  const pace = M.catPace(st, ops, '2026-12-05');
+  assert.equal(pace[0].cat.id, 'restos');
+  assert.equal(pace[0].why, 'over');
+  assert.equal(pace.find((p) => p.cat.id === 'shopping').why, 'fast');
+  // le loyer (paiement fixe) n'est jamais signalé comme « ça part vite »
+  assert.equal(M.catPace(st, [{ id: '3', date: '2026-12-02', cents: 65000, sens: 'out', cat: 'loyer', recId: 'loy' }], '2026-12-05').length, 0);
+});

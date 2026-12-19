@@ -836,3 +836,89 @@ export function moneyTree(st, ops, ym, taxMonthly = 0) {
   if (salary > used) parts.push({ id: 'marge', label: 'Marge sur le compte', cents: salary - used, children: [leaf('marge', 'Non attribué', salary - used)] });
   return { salary, total: Math.max(salary, used), parts };
 }
+
+// ---------- tableau de bord de l'accueil ----------
+/**
+ * Ce qui va partir du compte dans les `days` prochains jours : paiements récurrents pas encore passés,
+ * factures variables prévues, dépenses annuelles qui tombent. [{date, label, cents, kind, approx, monthOnly, ...}]
+ */
+export function upcoming(st, ops, today, days = 30) {
+  const end = addDays(today, days);
+  const ym = ymOf(today);
+  const out = [];
+  for (const m of [ym, addMonths(ym, 1), addMonths(ym, 2)]) {
+    for (const x of recStatus(st, ops, m, today)) {
+      if (x.state !== 'prevu' || x.date <= today || x.date > end) continue;
+      out.push({ date: x.date, label: x.r.label, cents: x.r.cents, kind: 'rec', cat: x.r.cat });
+    }
+  }
+  for (const a of activeAnnuals(st)) {
+    if (a.repeat === 'variable') {
+      for (const b of predictBills(a, 4)) {
+        if (b.date > end) break;
+        if (b.date > today) out.push({ date: b.date, label: a.name, cents: b.cents, kind: 'bill', approx: !b.known, annual: a.id });
+      }
+    } else {
+      const s = annualStatus(a, ym);
+      const first = `${a.due}-01`;
+      if (first <= end && monthsBetween(ym, a.due) >= 0) out.push({ date: first, label: a.name, cents: a.cents, kind: 'annual', monthOnly: true, annual: a.id, missing: s.missing });
+    }
+  }
+  return out.sort((x, y) => x.date.localeCompare(y.date));
+}
+
+/**
+ * Les mois à venir (1 à `horizon`) où l'argent risque de manquer : paiements fixes + factures du mois
+ * + impôts + dépenses annuelles pas prêtes, plus le train de vie habituel (courses, loisirs, épargne prévue).
+ * [{ym, gap (positif = ce qui manque), perMonth (à mettre de côté d'ici là), causes:[{label, cents}]}]
+ */
+export function tightMonths(st, ops, today, taxMonthly = 0, horizon = 4) {
+  const salary = st.profile.salary || 0;
+  if (!salary) return [];
+  const ym = ymOf(today);
+  const billCats = new Set(activeAnnuals(st).filter((a) => a.repeat === 'variable').map((a) => billCat(st, a)));
+  const recCats = new Set(st.recurrents.filter((r) => r.active).map((r) => r.cat));
+  const lifestyle = st.cats.filter((c) => isSpendCat(c) && !billCats.has(c.id) && !recCats.has(c.id)).reduce((t, c) => t + (c.quota || 0), 0);
+  const base = recMonthly(st) + taxMonthly + lifestyle + (st.plan.savings || 0) + (st.plan.annual || 0);
+  const out = [];
+  for (let k = 1; k <= horizon; k++) {
+    const m = addMonths(ym, k);
+    const causes = billsInMonth(st, m).filter((b) => !b.past).map((b) => ({ label: b.a.name, cents: b.cents, approx: !b.known }));
+    for (const a of activeAnnuals(st)) {
+      if (a.repeat === 'variable' || a.due !== m) continue;
+      const s = annualStatus(a, ym);
+      const ready = (a.saved || 0) + s.monthly * monthsBetween(ym, m);
+      const miss = Math.max(0, a.cents - ready);
+      if (miss > 0) causes.push({ label: a.name, cents: miss, missing: true });
+    }
+    const extra = causes.reduce((t, c) => t + c.cents, 0);
+    const gap = base + extra - salary;
+    if (extra > 0 && gap > 0) out.push({ ym: m, gap, extra, perMonth: Math.ceil(gap / k / 100) * 100, months: k, causes });
+  }
+  return out;
+}
+
+/** Les sous-catégories qui s'emballent ce mois-ci : budget dépassé, presque atteint, ou trop vite pour la date. */
+export function catPace(st, ops, today) {
+  const ym = ymOf(today);
+  const sum = monthSummary(st, ops, ym, today);
+  const day = Number(today.slice(8, 10));
+  const dayPct = day / daysInMonth(ym);
+  const fixedCats = new Set([...st.recurrents.filter((r) => r.active).map((r) => r.cat), ...activeAnnuals(st).filter((a) => a.repeat === 'variable').map((a) => billCat(st, a))]);
+  const countIn = (catId, m) => live(ops).filter((o) => isExpense(o) && o.cat === catId && o.date.startsWith(m)).length;
+  const out = [];
+  for (const c of sum.free) {
+    if (fixedCats.has(c.id) || !c.spent) continue;
+    const n = countIn(c.id, ym);
+    const usual = (countIn(c.id, addMonths(ym, -1)) + countIn(c.id, addMonths(ym, -2))) / 2;
+    const pct = c.quota ? c.spent / c.quota : Infinity;
+    let level = null, why = null;
+    if (c.spent > c.quota) { level = 'bad'; why = 'over'; }
+    else if (pct >= 0.8) { level = 'warn'; why = 'almost'; }
+    else if (pct >= 0.5 && pct > dayPct + 0.25) { level = 'warn'; why = 'fast'; }
+    else if (usual >= 2 && n >= 4 && n >= usual * 1.5) { level = 'info'; why = 'many'; }
+    if (level) out.push({ cat: c, level, why, n, usual: Math.round(usual), pct: Math.round(pct * 100), dayPct: Math.round(dayPct * 100) });
+  }
+  const rank = { bad: 0, warn: 1, info: 2 };
+  return out.sort((a, b) => rank[a.level] - rank[b.level] || b.pct - a.pct);
+}
