@@ -2,34 +2,46 @@
 // Rien ici n'est personnel. À mettre à jour une fois par an (impôts) ou quand les règles changent.
 
 // ---------- catégories ----------
-// fam : oblig (obligatoire, montant attendu), facult (libre, quota + feux), saison (provision lissée sur l'année),
-//       imprevu (payé par le coussin pour imprévus).
+// Trois grandes familles. Les deux premières sont des catégories de dépenses (fam), chacune avec un montant par mois
+// et un feu vert / orange / rouge. La troisième, l'épargne, ce sont les enveloppes (coussin, imprévus, voyage…).
 export const FAMILIES = {
-  oblig: { name: 'Obligatoires', help: 'Loyer, factures, assurances : le montant est attendu chaque mois.' },
-  facult: { name: 'Dépenses libres', help: 'Ce que tu choisis de dépenser. Chacune a un montant par mois.' },
-  saison: { name: 'Dépenses de saison', help: 'Cadeaux, vacances : on met un peu de côté chaque mois pour le moment venu.' },
-  imprevu: { name: 'Imprévus', help: 'Santé, réparation, amende : payés par ton coussin pour imprévus.' },
+  oblig: { name: 'Obligatoire', help: 'Ce qu’il faut payer quoi qu’il arrive : loyer, énergie, téléphone, courses, transport.' },
+  loisirs: { name: 'Loisirs', help: 'Ce que tu choisis de dépenser : shopping, restos, sorties, cadeaux.' },
 };
+export const EPARGNE = { name: 'Épargne', help: 'L’argent mis de côté, rangé par but : coussin de sécurité, imprévus, voyage, investir.' };
 
+// w : poids de départ pour partager le budget (les deux premiers mois, avant de connaître tes habitudes).
 export const DEFAULT_CATS = [
-  { id: 'courses', name: 'Courses', fam: 'facult', w: 40, color: 'mint' },
-  { id: 'transport', name: 'Transport', fam: 'facult', w: 15, color: 'sky' },
-  { id: 'sorties', name: 'Sorties', fam: 'facult', w: 15, color: 'peach' },
-  { id: 'maison', name: 'Maison', fam: 'facult', w: 10, color: 'lilac' },
-  { id: 'shopping', name: 'Shopping', fam: 'facult', w: 10, color: 'rose' },
-  { id: 'abonnements', name: 'Abonnements', fam: 'facult', w: 10, color: 'sand' },
-  { id: 'sante', name: 'Santé', fam: 'imprevu', color: 'rose' },
-  { id: 'imprevus', name: 'Imprévus', fam: 'imprevu', color: 'grey' },
-  { id: 'autre', name: 'Autre', fam: 'facult', w: 5, color: 'grey' }, // « Autre » + quelques mots
-  { id: 'loyer', name: 'Loyer', fam: 'oblig', color: 'lilac' },
-  { id: 'factures', name: 'Factures et assurances', fam: 'oblig', color: 'sky' },
-  { id: 'cadeaux', name: 'Cadeaux et fêtes', fam: 'saison', share: 3, color: 'peach' },
-  { id: 'vacances', name: 'Vacances', fam: 'saison', share: 5, color: 'mint' },
+  { id: 'loyer', name: 'Loyer', fam: 'oblig', w: 0, color: 'lilac' },
+  { id: 'gaz', name: 'Gaz', fam: 'oblig', w: 0, color: 'peach' },
+  { id: 'elec', name: 'Électricité', fam: 'oblig', w: 0, color: 'sand' },
+  { id: 'mobile', name: 'Forfait mobile', fam: 'oblig', w: 0, color: 'sky' },
+  { id: 'wifi', name: 'Box internet', fam: 'oblig', w: 0, color: 'sky' },
+  { id: 'abonnements', name: 'Abonnements mensuels', fam: 'oblig', w: 3, color: 'sand' },
+  { id: 'factures', name: 'Assurances et factures', fam: 'oblig', w: 0, color: 'sky' },
+  { id: 'courses', name: 'Courses', fam: 'oblig', w: 32, color: 'mint' },
+  { id: 'transport', name: 'Transport', fam: 'oblig', w: 12, color: 'sky' },
+  { id: 'sante', name: 'Santé', fam: 'oblig', w: 3, color: 'rose' },
+  { id: 'shopping', name: 'Shopping', fam: 'loisirs', w: 10, color: 'rose' },
+  { id: 'restos', name: 'Manger dehors', fam: 'loisirs', w: 10, color: 'peach' },
+  { id: 'sorties', name: 'Sorties', fam: 'loisirs', w: 10, color: 'lilac' },
+  { id: 'cadeaux', name: 'Cadeaux', fam: 'loisirs', w: 5, color: 'peach' },
+  { id: 'maison', name: 'Maison', fam: 'loisirs', w: 6, color: 'lilac' },
+  { id: 'autre', name: 'Autre', fam: 'loisirs', w: 4, color: 'grey' }, // « Autre » + quelques mots
+];
+// Enveloppes d'épargne de départ. kind : coussin (cible 3 mois d'obligatoire), impots, invest, projet (montant + date),
+// pot (un montant fixe chaque mois, dépensé quand il faut : imprévus, voyage…).
+export const DEFAULT_ENVELOPES = [
+  { id: 'coussin', kind: 'coussin', name: 'Coussin de sécurité', saved: 0, target: 0 },
+  { id: 'imprevus', kind: 'pot', name: 'Imprévus', saved: 0, monthly: 3000 },
+  { id: 'voyage', kind: 'pot', name: 'Voyage', saved: 0, monthly: 0 },
+  { id: 'impots', kind: 'impots', name: 'Impôts de septembre', saved: 0 },
+  { id: 'invest', kind: 'invest', name: 'Investissement', saved: 0 },
 ];
 // Catégorie créée seulement si un emprunt est en cours.
-export const LOAN_CAT = { id: 'pret-remb', name: 'Remboursement d’emprunt', fam: 'oblig', color: 'grey' };
-// 12 catégories + « Autre ». Les 5 grosses cases de « Classer » au départ (ensuite : les plus utilisées).
-export const QUICK_CATS = ['courses', 'transport', 'sorties', 'maison', 'sante'];
+export const LOAN_CAT = { id: 'pret-remb', name: 'Remboursement d’emprunt', fam: 'oblig', w: 0, color: 'grey' };
+// Les 5 grosses cases de « Classer » au départ (ensuite : les plus utilisées).
+export const QUICK_CATS = ['courses', 'restos', 'transport', 'sorties', 'shopping'];
 export const COLORS = ['mint', 'sky', 'peach', 'lilac', 'rose', 'sand', 'grey'];
 
 // ---------- impôts (salarié, 1 part) ----------
@@ -223,11 +235,10 @@ export const LEVELS = {
 // ---------- arbre de l'argent : ce que veut dire chaque branche ----------
 export const PARTS = {
   salaire: { color: 'accent', text: 'Ton salaire net du mois, le point de départ de toute la répartition.' },
-  oblig: { color: 'lilac', text: 'Loyer, factures, assurances mensuelles : ils partent tout seuls chaque mois. L’app les compte d’office.' },
+  oblig: { color: 'lilac', text: 'Ce qu’il faut payer quoi qu’il arrive : loyer, énergie, téléphone, courses, transport. Les paiements fixes sont comptés d’office.' },
   impots: { color: 'sand', text: 'Ce qui manque à l’impôt prélevé sur ta paie. On le met de côté jusqu’en août pour le solde de septembre.' },
   annuel: { color: 'peach', text: 'Les factures qui tombent une fois par an. Un peu chaque mois, la plus proche d’abord, pour ne jamais être surprise.' },
-  saison: { color: 'mint', text: 'Cadeaux et vacances : une cagnotte qui grossit chaque mois pour le moment venu.' },
-  epargne: { color: 'sky', text: 'D’abord ton coussin pour imprévus, puis tes projets, puis investir. À virer sur ton livret.' },
-  facult: { color: 'rose', text: 'Ce que tu choisis de dépenser : courses, sorties, transport… C’est le « Il te reste » de l’accueil.' },
+  epargne: { color: 'sky', text: 'L’argent mis de côté, rangé par but : imprévus, voyage, coussin de sécurité, puis investir. À virer sur ton livret.' },
+  loisirs: { color: 'rose', text: 'Ce que tu choisis de dépenser : shopping, restos, sorties, cadeaux. Avec l’obligatoire, c’est le « Il te reste » de l’accueil.' },
   marge: { color: 'grey', text: 'Ce qui n’est attribué nulle part : il reste sur ton compte, en marge de sécurité.' },
 };
