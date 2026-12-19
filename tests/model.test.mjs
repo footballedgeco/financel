@@ -156,29 +156,39 @@ test('migration vers le format 3 : dépenses annuelles ajoutées sans rien perdr
   assert.equal(st.profile.salary, 123400);
 });
 
-test('factures variables : chaque facture à son vrai montant, plus haute en hiver', () => {
-  // gaz + électricité tous les 2 mois, dernière facture en décembre 2026
-  const a = { id: 'g', name: 'Gaz et électricité', repeat: 'variable', period: 2, due: '2027-02', saved: 0, active: true,
-    history: [{ ym: '2026-02', cents: 24000 }, { ym: '2026-04', cents: 16000 }, { ym: '2026-06', cents: 8000 }, { ym: '2026-08', cents: 7000 }, { ym: '2026-10', cents: 12000 }, { ym: '2026-12', cents: 22000 }] };
-  assert.equal(M.forecastBill(a, '2027-02'), 24000);
-  assert.equal(M.forecastBill(a, '2027-08'), 7000);
+test('factures variables : périodes irrégulières, part fixe, date de prélèvement', () => {
+  // gaz (part qui varie) + électricité 35 €/mois sur la même facture
+  const a = { id: 'g', name: 'Gaz et électricité', repeat: 'variable', fixed: 3500, saved: 0, active: true, bills: [
+    { from: '2026-01-07', to: '2026-04-07', cents: 48000, paid: true },
+    { from: '2026-04-08', to: '2026-06-08', cents: 9000, billed: '2026-06-09', paid: true },
+    { from: '2026-06-09', to: '2026-08-08', cents: 7100, billed: '2026-09-11', paid: true },
+    { from: '2026-08-09', to: '2026-10-08', cents: 7700, billed: '2026-10-15', paid: true },
+    { from: '2026-10-09', to: '2026-12-08', cents: 29000, billed: '2027-01-02', paid: false },
+  ] };
+  const r = M.billRhythm(a);
+  assert.equal(r.length, 61);
+  assert.equal(r.delay, 16);
+  const next = M.predictBills(a, 6);
+  // la facture déjà reçue, prélevée le 2 janvier : 290 € + 2 mois d'électricité
+  assert.equal(next[0].known, true);
+  assert.equal(next[0].date, '2027-01-02');
+  assert.equal(next[0].cents, 29000 + 7000);
+  // l'hiver suivant coûte plus que l'été
+  const winter = next[1].cents, summer = next.find((b) => b.from.slice(5, 7) === '06' || b.from.slice(5, 7) === '07').cents;
+  assert.ok(winter > 30000 && summer < 20000, `${winter} / ${summer}`);
+  M.refreshVariable(a);
+  assert.equal(a.due, '2027-01');
   const s = M.annualStatus(a, '2026-12');
-  assert.equal(s.next, 24000);
-  assert.deepEqual(s.sched.map((b) => b.cents), [24000, 16000, 8000, 7000, 12000]);
-  assert.equal(s.monthly, 12000); // la facture d'hiver : 240 € en 2 mois
-  // en été, la facture prévue est petite, la mise de côté aussi
-  const ete = M.annualStatus({ ...a, due: '2027-08' }, '2027-06');
-  assert.equal(ete.next, 7000);
-  assert.equal(ete.monthly, 3500);
-  assert.equal(ete.level, 'urgent'); // facture dans 2 mois : rien de côté encore
-  // la vraie facture remplace celle de l'an dernier
-  const op = { id: 'o', date: '2027-02-08', cents: 26000, sens: 'out' };
+  assert.equal(s.next, 36000);
+  assert.equal(s.monthsLeft, 1);
+  assert.equal(s.level, 'urgent');
+  // la facture prélevée devient payée ; la suivante est prévue
+  const op = { id: 'o', date: '2027-01-02', cents: 36000, sens: 'out' };
   assert.equal(M.matchAnnual({ annuals: [a] }, op).id, 'g');
   M.payAnnual(a, op);
-  assert.equal(a.due, '2027-04');
-  assert.equal(a.cents, 16000);
-  assert.equal(M.forecastBill(a, '2028-02'), 26000);
+  assert.equal(a.bills.find((b) => b.from === '2026-10-09').paid, true);
+  assert.equal(a.cents, winter);
   M.unpayAnnual(a, op);
-  assert.equal(a.due, '2027-02');
-  assert.equal(M.forecastBill(a, '2027-02'), 24000);
+  assert.equal(a.bills.find((b) => b.from === '2026-10-09').paid, false);
+  assert.equal(a.due, '2027-01');
 });

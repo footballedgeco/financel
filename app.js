@@ -427,7 +427,8 @@ function todos() {
   if (pend.length) t.push({ text: `${plural(pend.length, 'paiement attend', 'paiements attendent')} d’être classé${pend.length > 1 ? 's' : ''}.`, btn: pend.length > 1 ? 'Les classer' : 'Le classer', act: () => go('classer') });
   for (const a of M.annualsByUrgency(ST, ym)) {
     if (a.st.monthsLeft > 1 || a.st.level === 'pret' || snoozed('ann:' + a.id)) continue;
-    const when = a.st.monthsLeft <= 0 ? 'Ce mois-ci' : `En ${M.monthName(a.due)}`;
+    const nb = a.st.nextBill;
+    const when = nb ? `${nb.known ? 'Le' : 'Vers le'} ${new Date(nb.date + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}` : a.st.monthsLeft <= 0 ? 'Ce mois-ci' : `En ${M.monthName(a.due)}`;
     t.push({ text: `${when} : ${a.name}, ${euro(a.cents)}. Sa cagnotte a ${euro(a.saved || 0)}${a.st.missing ? ` : il manque ${euro(a.st.missing)}` : ''}.`,
       btn: 'Voir', act: () => go('annuelEdit', { id: a.id }), alt: 'Compris', altAct: () => snooze('ann:' + a.id, 10) });
   }
@@ -1978,7 +1979,7 @@ S.annuel = () => {
         h('div', { class: 'between' }, h('strong', null, a.name), h('span', { class: 'amt' }, euro(a.cents))),
         h('div', { class: 'between' }, h('span', { class: 'small' }, dueText(a)), levelBadge(a.st.level)),
         bar(a.saved || 0, a.cents, a.st.level === 'pret' || a.st.level === 'tranquille' ? 'acc' : C.LEVELS[a.st.level].kind),
-        h('span', { class: 'small' }, a.repeat === 'variable' ? `Prochaine facture ≈ ${euro(a.st.next)} · ${euro(a.saved || 0)} de côté · ${euro(a.st.monthly)} par mois jusqu’à elle` : a.st.level === 'pret' ? `${euro(a.saved)} prêts : la cagnotte est pleine.` : `${euro(a.saved || 0)} prêts · ${a.st.monthsLeft > 0 ? euro(a.st.monthly) + ' par mois jusqu’à l’échéance' : 'il manque ' + euro(a.st.missing)}`))),
+        h('span', { class: 'small' }, a.repeat === 'variable' ? `${a.st.nextBill && a.st.nextBill.known ? 'Prochaine facture' : 'Prévue'} : ${euro(a.st.next)} vers le ${frDate(a.st.nextBill ? a.st.nextBill.date : a.due + '-01')} · ${euro(a.saved || 0)} de côté · ${euro(a.st.monthly)} par mois jusqu’à elle` : a.st.level === 'pret' ? `${euro(a.saved)} prêts : la cagnotte est pleine.` : `${euro(a.saved || 0)} prêts · ${a.st.monthsLeft > 0 ? euro(a.st.monthly) + ' par mois jusqu’à l’échéance' : 'il manque ' + euro(a.st.missing)}`))),
     ] : h('section', { class: 'card center empty' },
       h('div', { class: 'emoji', 'aria-hidden': 'true' }, icon('annuel', 40)),
       h('h2', null, 'Aucune dépense annuelle pour l’instant'),
@@ -1987,36 +1988,42 @@ S.annuel = () => {
   ];
 };
 S.annuelEdit = ({ id, name: preset, variable }) => {
-  const a = annualById(id) || { name: preset || '', cents: 0, due: M.addMonths(thisMonth(), 3), repeat: variable ? 'variable' : 'annuel', saved: 0, period: 2, history: [] };
+  const a = annualById(id) || { name: preset || '', cents: 0, due: M.addMonths(thisMonth(), 3), repeat: variable ? 'variable' : 'annuel', saved: 0, fixed: 0, bills: [] };
   let repeat = a.repeat || 'annuel';
-  // ---- facture variable : période, mois de la dernière facture, dernières factures ----
-  const period = h('select', { id: 'ap' }, [[1, 'Tous les mois'], [2, 'Tous les 2 mois'], [3, 'Tous les 3 mois']].map(([v, l]) => h('option', { value: String(v) }, l)));
-  period.value = String(a.period || 2);
-  const hist = a.history || [];
-  const lastKnown = hist.length ? hist[hist.length - 1].ym : M.addMonths(thisMonth(), -1);
-  const last = h('input', { type: 'month', id: 'al', value: lastKnown, max: thisMonth() });
-  const rowsBox = h('div', { class: 'billrows' });
-  const typed = {};
-  for (const x of hist) typed[x.ym] = x.cents;
-  const billMonths = () => { const p = Number(period.value) || 2; return Array.from({ length: Math.round(12 / p) }, (_, i) => M.addMonths(last.value || lastKnown, -i * p)); };
-  const drawRows = () => {
-    for (const el of rowsBox.querySelectorAll('input')) typed[el.dataset.ym] = parseAmount(el.value || '') || 0;
-    rowsBox.replaceChildren(...billMonths().map((m) => {
-      const inp = h('input', { inputmode: 'decimal', placeholder: '—', autocomplete: 'off', 'data-ym': m, value: typed[m] ? (typed[m] / 100).toLocaleString('fr-FR') : '' });
-      inp.addEventListener('input', () => upd());
-      return h('label', { class: 'billrow' }, h('span', null, cap(M.monthName(m, true))), inp);
-    }));
+  // ---- facture variable : part fixe par mois + les dernières factures (période, montant, date de prélèvement) ----
+  const fixedIn = amountInput('af', a.fixed || 0);
+  const rowsBox = h('div', { class: 'bills' });
+  const billRow = (b = {}) => {
+    const row = h('div', { class: 'bill' },
+      h('div', { class: 'row' }, h('label', null, 'Du', h('input', { type: 'date', class: 'bf', value: b.from || '' })), h('label', null, 'Au', h('input', { type: 'date', class: 'bt', value: b.to || '' }))),
+      h('div', { class: 'row' }, h('label', null, 'Montant (€)', h('input', { class: 'bc', inputmode: 'decimal', autocomplete: 'off', placeholder: '0', value: b.cents ? (b.cents / 100).toLocaleString('fr-FR') : '' })),
+        h('label', null, 'Prélevée le', h('input', { type: 'date', class: 'bb', value: b.billed || '' }))),
+      h('button', { class: 'link', onclick: () => { row.remove(); upd(); } }, 'Retirer cette facture'));
+    for (const el of row.querySelectorAll('input')) { el.addEventListener('input', () => upd()); el.addEventListener('change', () => upd()); }
+    return row;
   };
-  const readHist = () => [...rowsBox.querySelectorAll('input')].map((el) => ({ ym: el.dataset.ym, cents: parseAmount(el.value || '') || 0 })).filter((x) => x.cents > 0).sort((x, y) => x.ym.localeCompare(y.ym));
-  const varDraft = () => { const p = Number(period.value) || 2; const v = { repeat: 'variable', period: p, history: readHist(), due: M.addMonths(last.value || lastKnown, p), saved: readAmount('as') || 0 }; v.cents = M.forecastBill(v, v.due); return v; };
+  const sortedIn = (a.bills || []).slice().sort((x, y) => x.from.localeCompare(y.from));
+  rowsBox.append(...(sortedIn.length ? sortedIn : [{}]).map(billRow));
+  const readBills = () => {
+    const td = today();
+    return [...rowsBox.querySelectorAll('.bill')].map((r) => {
+      const from = r.querySelector('.bf').value, to = r.querySelector('.bt').value, billed = r.querySelector('.bb').value || null;
+      const cents = parseAmount(r.querySelector('.bc').value || '') || 0;
+      return { from, to, cents, billed, paid: billed ? billed <= td : true };
+    }).filter((x) => x.from && x.to && x.to >= x.from && x.cents > 0);
+  };
+  const varDraft = () => M.refreshVariable({ repeat: 'variable', bills: readBills(), fixed: readAmount('af') || 0, saved: readAmount('as') || 0, due: thisMonth(), cents: 0 });
+  fixedIn.addEventListener('input', () => upd());
   const varBox = h('div', { class: 'varbox', hidden: repeat !== 'variable' },
-    h('label', null, 'Elle arrive', period),
-    h('label', null, 'Mois de ta dernière facture', last),
-    h('p', { class: 'muted' }, 'Tes dernières factures (€). Laisse vide celles que tu n’as pas : l’app complétera avec la moyenne.'),
-    rowsBox);
-  period.addEventListener('change', () => { drawRows(); upd(); });
-  last.addEventListener('change', () => { drawRows(); upd(); });
-  drawRows();
+    h('label', null, 'Part fixe ajoutée chaque mois (€)', fixedIn),
+    h('p', { class: 'small' }, 'Par exemple l’électricité à 35 € par mois facturée avec le gaz. Mets 0 s’il n’y en a pas.'),
+    h('p', { class: 'muted' }, 'Tes dernières factures, sans la part fixe. Les dates peuvent être irrégulières : l’app apprend le rythme. « Prélevée le » : la date où l’argent est parti, ou partira.'),
+    rowsBox,
+    h('button', { class: 'secondary', onclick: () => {
+      const bs = readBills().sort((x, y) => x.from.localeCompare(y.from));
+      const lastB = bs[bs.length - 1];
+      rowsBox.append(billRow(lastB ? { from: M.addDays(lastB.to, 1) } : {}));
+    } }, '+ Ajouter une facture'));
   const name = h('input', { id: 'an', value: a.name, placeholder: 'Assurance auto, taxe foncière…', maxlength: '40', autocomplete: 'off' });
   const month = h('select', { id: 'am' }, Array.from({ length: 12 }, (_, i) => h('option', { value: String(i + 1) }, cap(M.monthName(`2000-${String(i + 1).padStart(2, '0')}`)))));
   month.value = String(Number(a.due.slice(5, 7)));
@@ -2028,22 +2035,27 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
   const drawSeg = () => seg.replaceChildren(...[['annuel', 'Chaque année'], ['une-fois', 'Une fois'], ['variable', 'Variable']].map(([k, l]) => h('button', { class: k === repeat ? 'on' : '', 'aria-pressed': String(k === repeat), onclick: () => {
     repeat = k; drawSeg(); yearBox.hidden = k !== 'une-fois'; varBox.hidden = k !== 'variable'; fixedBox.hidden = k === 'variable'; segHelp.textContent = SEG_HELP[k]; upd();
   } }, l)));
-  const SEG_HELP = { annuel: 'Même montant, même mois, chaque année.', 'une-fois': 'Une grosse dépense prévue à une date, une seule fois.', variable: 'Une facture qui revient souvent mais change de montant : gaz, électricité, eau.' };
+  const SEG_HELP = { annuel: 'Même montant, même mois, chaque année.', 'une-fois': 'Une grosse dépense prévue à une date, une seule fois.', variable: 'Une facture qui revient souvent mais change de montant et de date : gaz, électricité, eau.' };
   const segHelp = h('p', { class: 'small' }, SEG_HELP[repeat]);
   const dueOf = () => (repeat === 'annuel' ? M.nextDue(Number(month.value), thisMonth()) : `${yearSel.value}-${String(month.value).padStart(2, '0')}`);
   const varPreview = h('div', { class: 'varprev' });
   const upd = () => {
     if (repeat === 'variable') {
       const v = varDraft();
-      if (!v.history.length) { preview.textContent = 'Entre au moins une facture : l’app prévoit les suivantes.'; preview.className = 'msg'; varPreview.replaceChildren(); return; }
+      if (!v.bills.length) { preview.textContent = 'Entre au moins une facture (dates et montant) : l’app prévoit les suivantes.'; preview.className = 'msg'; varPreview.replaceChildren(); return; }
       const s = M.annualStatus(v, thisMonth());
       const L = C.LEVELS[s.level];
+      const n = s.nextBill;
+      const dd = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
       preview.className = 'msg ' + L.kind;
-      preview.textContent = s.monthsLeft > 0 ? `Prochaine facture : environ ${euro(s.next)} en ${M.monthName(v.due)}. Mets ${euro(s.monthly)} de côté par mois d’ici là. Chaque facture est préparée à son montant : plus en hiver, moins en été.`
-        : `Une facture d’environ ${euro(s.next)} tombe ce mois-ci.`;
-      const max = Math.max(1, ...s.sched.map((b) => b.cents));
-      varPreview.replaceChildren(h('p', { class: 'small' }, 'Factures prévues sur 12 mois'), h('div', { class: 'vbars' }, s.sched.map((b) => h('div', { class: 'vb' },
-        h('span', { class: 'vv' }, euro(b.cents)), h('span', { class: 'vc' }, h('span', { style: `height:${Math.max(8, (b.cents / max) * 100)}%` })), h('span', { class: 'vm' }, M.monthName(b.ym).slice(0, 3))))));
+      preview.textContent = n.known ? `Prochaine facture : ${euro(n.cents)}, prélevée le ${dd(n.date)}.` + (s.monthsLeft > 0 ? ` Mets ${euro(s.monthly)} de côté par mois d’ici là.` : '')
+        : `Prochaine facture : environ ${euro(n.cents)}, prélevée vers le ${dd(n.date)} (au plus tôt le ${dd(n.earliest)}).` + (s.monthsLeft > 0 ? ` Mets ${euro(s.monthly)} de côté par mois d’ici là.` : '');
+      const list = M.predictBills(v, 7);
+      const max = Math.max(1, ...list.map((b) => b.cents));
+      varPreview.replaceChildren(h('p', { class: 'small' }, 'Factures prévues : chacune à son montant, plus en hiver, moins en été'),
+        h('div', { class: 'vbars' }, list.map((b) => h('div', { class: 'vb' + (b.known ? ' known' : '') },
+          h('span', { class: 'vv' }, euro(b.cents)), h('span', { class: 'vc' }, h('span', { style: `height:${Math.max(8, (b.cents / max) * 100)}%` })), h('span', { class: 'vm' }, M.monthName(b.date.slice(0, 7)).slice(0, 4))))),
+        h('ul', { class: 'list' }, list.slice(0, 4).map((b) => item(`${b.known ? '' : '≈ '}${euro(b.cents)}`, `Consommation du ${frDate(b.from)} au ${frDate(b.to)}`, b.known ? `le ${dd(b.date)}` : `vers le ${dd(b.date)}`))));
       return;
     }
     varPreview.replaceChildren();
@@ -2076,7 +2088,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       const isNew = !id;
       if (repeat === 'variable') {
         const v = varDraft();
-        if (!name.value.trim() || !v.history.length) return toast('Indique un nom et au moins une facture.');
+        if (!name.value.trim() || !v.bills.length) return toast('Indique un nom et au moins une facture, avec ses dates.');
         Object.assign(a, v, { name: name.value.trim(), active: true });
       } else {
         const c = readAmount('aa');

@@ -303,26 +303,80 @@ function levelOf(missing, monthsLeft, monthly, ideal) {
   return 'tranquille';
 }
 
-// ---------- factures variables (gaz, électricité tous les 2 mois…) ----------
+// ---------- factures variables (gaz, électricité…) ----------
+// Une facture variable = des périodes de consommation de longueur irrégulière, chacune facturée
+// quelques jours ou semaines après sa fin. a.bills : [{from, to, cents, billed?, paid}] où cents est la
+// part qui varie (gaz) ; a.fixed : part fixe par mois ajoutée à chaque facture (abonnement, électricité).
+const median = (xs) => { if (!xs.length) return null; const v = xs.slice().sort((x, y) => x - y); const m = Math.floor(v.length / 2); return v.length % 2 ? v[m] : Math.round((v[m - 1] + v[m]) / 2); };
+const sortedBills = (a) => (a.bills || []).filter((b) => b.from && b.to && b.to >= b.from).slice().sort((x, y) => x.from.localeCompare(y.from));
+const billDays = (b) => daysBetween(b.from, b.to) + 1;
+const doy = (d) => daysBetween(`${d.slice(0, 4)}-01-01`, d);
+const yearsBack = (d, k) => { const y = Number(d.slice(0, 4)) - k; const md = d.slice(5) === '02-29' ? '02-28' : d.slice(5); return `${y}-${md}`; };
+/** Part fixe d'une facture sur n jours. */
+const fixedFor = (a, days) => (a.fixed || 0) * Math.max(1, Math.round(days / 30.44)); // 61 jours = 2 mois, 91 jours = 3 mois
+/** Coût du jour d : le même jour l'an dernier (ou avant), sinon la facture la plus proche dans la saison. */
+function dayRate(bills, d) {
+  for (let k = 1; k <= 3; k++) {
+    const p = yearsBack(d, k);
+    const b = bills.find((x) => x.from <= p && p <= x.to);
+    if (b) return b.cents / billDays(b);
+  }
+  const t = doy(d);
+  let best = null, bd = Infinity;
+  for (const b of bills) {
+    const mid = doy(addDays(b.from, Math.floor(billDays(b) / 2)));
+    const dist = Math.min(Math.abs(mid - t), 365 - Math.abs(mid - t));
+    if (dist < bd) { bd = dist; best = b; }
+  }
+  return best ? best.cents / billDays(best) : 0;
+}
+/** Rythme de facturation appris des factures : durée d'une période, délai entre la fin et le prélèvement. */
+export function billRhythm(a) {
+  const bills = sortedBills(a).slice(-6);
+  const lengths = bills.map(billDays);
+  const delays = bills.filter((b) => b.billed).map((b) => daysBetween(b.to, b.billed)).filter((x) => x >= 0 && x <= 90);
+  return { length: median(lengths.slice(-4)) || 61, delay: median(delays) ?? 10, delayMin: delays.length ? Math.min(...delays) : 0, delayMax: delays.length ? Math.max(...delays) : 20 };
+}
 /**
- * Montant prévu d'une facture variable pour le mois m : la facture du même mois l'an dernier,
- * sinon la plus proche dans l'année (même saison), sinon la moyenne des factures connues.
+ * Factures à venir : d'abord celles déjà reçues mais pas encore prélevées (montant connu),
+ * puis les périodes suivantes prévues jour par jour d'après l'an dernier.
+ * Chaque élément : {from, to, cents (total avec la part fixe), date (prélèvement probable), earliest, known}.
  */
-export function forecastBill(a, m) {
-  const hist = (a.history || []).filter((x) => x.cents > 0);
-  if (!hist.length) return a.cents || 0;
-  const month = Number(m.slice(5, 7));
-  const dist = (x) => { const d = Math.abs(Number(x.ym.slice(5, 7)) - month); return Math.min(d, 12 - d); };
-  const best = hist.slice().sort((x, y) => dist(x) - dist(y) || y.ym.localeCompare(x.ym));
-  if (dist(best[0]) <= 1) return best[0].cents;
-  return Math.round(hist.reduce((s, x) => s + x.cents, 0) / hist.length);
+export function predictBills(a, count = 8) {
+  const bills = sortedBills(a);
+  if (!bills.length) return [];
+  const r = billRhythm(a);
+  const out = [];
+  for (const b of bills.filter((x) => !x.paid)) {
+    const date = b.billed || addDays(b.to, r.delay);
+    out.push({ from: b.from, to: b.to, cents: b.cents + fixedFor(a, billDays(b)), date, earliest: b.billed || addDays(b.to, r.delayMin), known: true });
+  }
+  let start = addDays(bills[bills.length - 1].to, 1);
+  while (out.length < count) {
+    const to = addDays(start, r.length - 1);
+    let v = 0;
+    for (let d = start; d <= to; d = addDays(d, 1)) v += dayRate(bills, d);
+    const cents = Math.round((v + fixedFor(a, r.length)) / 100) * 100;
+    out.push({ from: start, to, cents, date: addDays(to, r.delay), earliest: addDays(to, r.delayMin), known: false });
+    start = addDays(to, 1);
+  }
+  return out;
+}
+/** Met à jour l'échéance et le montant affichés d'une facture variable (à appeler après chaque changement). */
+export function refreshVariable(a) {
+  if (a.repeat !== 'variable') return a;
+  const n = predictBills(a, 1)[0];
+  if (n) { a.due = ymOf(n.earliest); a.cents = n.cents; a.nextDate = n.date; }
+  return a;
 }
 /** Prochaines échéances d'une dépense (annuelle ou variable) sur les `horizon` mois à partir de ym. */
 export function schedule(a, ym, horizon = 12) {
   const out = [];
   if (a.repeat === 'variable') {
-    const period = a.period || 2;
-    for (let m = a.due; monthsBetween(ym, m) < horizon; m = addMonths(m, period)) out.push({ ym: m, cents: forecastBill(a, m) });
+    for (const b of predictBills(a, 10)) {
+      if (monthsBetween(ym, ymOf(b.earliest)) >= horizon) break;
+      out.push({ ym: ymOf(b.earliest), cents: b.cents, bill: b });
+    }
   } else {
     for (let m = a.due; monthsBetween(ym, m) < horizon; m = addMonths(m, 12)) {
       out.push({ ym: m, cents: a.cents });
@@ -332,24 +386,26 @@ export function schedule(a, ym, horizon = 12) {
   return out;
 }
 /**
- * Facture variable : chaque facture est préparée à son vrai montant prévu (plus haut en hiver, plus bas en été),
- * pendant les mois qui la précèdent. Pas de lissage sur l'année : on voit la grosse facture d'hiver venir.
- * Si la facture tombe ce mois-ci, on commence déjà à préparer la suivante.
+ * Facture variable : chaque facture est préparée à son montant prévu (plus haut en hiver, plus bas en été),
+ * pendant les mois qui précèdent son prélèvement au plus tôt. Pas de lissage sur l'année.
+ * Si elle tombe ce mois-ci, on commence déjà à préparer la suivante.
  */
 function variableStatus(a, ym) {
-  const period = a.period || 2;
+  const list = predictBills(a, 8);
   const sched = schedule(a, ym, 12);
+  const first = list[0];
+  if (!first) return { monthsLeft: 12, missing: 0, monthly: 0, ideal: 0, level: 'pret', pct: 100, next: 0, yearTotal: 0, sched: [] };
   const saved = a.saved || 0;
-  const next = sched.length ? sched[0].cents : forecastBill(a, a.due);
-  const monthsLeft = monthsBetween(ym, a.due);
+  const next = first.cents;
+  const monthsLeft = monthsBetween(ym, ymOf(first.earliest));
   const missing = Math.max(0, next - saved);
+  const months = Math.max(1, Math.round(billRhythm(a).length / 30.4));
   let monthly;
   if (monthsLeft > 0) monthly = missing ? ceil100(missing / monthsLeft) : 0;
-  else monthly = ceil100(forecastBill(a, addMonths(a.due, period)) / period);
-  const ideal = ceil100(next / period);
-  const level = levelOf(missing, monthsLeft, monthly, ideal);
-  const yearTotal = sched.reduce((s, b) => s + b.cents, 0);
-  return { monthsLeft, missing, monthly, ideal, level, pct: next ? Math.min(100, Math.round((saved / next) * 100)) : 100, next, yearTotal, sched };
+  else monthly = list[1] ? ceil100(list[1].cents / Math.max(1, monthsBetween(ym, ymOf(list[1].earliest)) || months)) : 0;
+  const ideal = ceil100(next / months);
+  return { monthsLeft, missing, monthly, ideal, level: levelOf(missing, monthsLeft, monthly, ideal), pct: next ? Math.min(100, Math.round((saved / next) * 100)) : 100,
+    next, nextBill: first, yearTotal: sched.reduce((s, b) => s + b.cents, 0), sched };
 }
 
 const LEVEL_RANK = { maintenant: 0, urgent: 1, rattraper: 2, tranquille: 3, pret: 4 };
@@ -386,8 +442,8 @@ export function annualPlan(st, ym, budget = Infinity) {
 export function matchAnnual(st, op) {
   if (op.sens !== 'out' || op.cents <= 0) return null;
   const ym = ymOf(op.date);
-  const exp = (a) => (a.repeat === 'variable' ? forecastBill(a, a.due) : a.cents);
-  const tol = (a) => (a.repeat === 'variable' ? 0.35 : 0.2);
+  const exp = (a) => a.cents || 1;
+  const tol = (a) => (a.repeat === 'variable' ? 0.4 : 0.2);
   return activeAnnuals(st).filter((a) => Math.abs(monthsBetween(ym, a.due)) <= 1 && Math.abs(op.cents - exp(a)) <= exp(a) * tol(a))
     .sort((x, y) => Math.abs(op.cents - exp(x)) / exp(x) - Math.abs(op.cents - exp(y)) / exp(y))[0] || null;
 }
@@ -399,13 +455,15 @@ export function payAnnual(a, op) {
   delete op.cat;
   op.prevDue = a.due;
   if (a.repeat === 'variable') {
-    // la vraie facture remplace celle du même mois l'an dernier : la prévision s'affine
-    op.prevHistory = (a.history || []).slice();
-    a.history = (a.history || []).filter((x) => x.ym !== a.due && monthsBetween(x.ym, a.due) < 12);
-    a.history.push({ ym: a.due, cents: op.cents });
-    a.history.sort((x, y) => x.ym.localeCompare(y.ym));
-    a.due = addMonths(a.due, a.period || 2);
-    a.cents = forecastBill(a, a.due);
+    // la vraie facture devient une facture connue : la prévision des suivantes s'affine
+    op.prevBills = structuredClone(a.bills || []);
+    const unpaid = sortedBills(a).find((b) => !b.paid);
+    if (unpaid) { const b = a.bills.find((x) => x.from === unpaid.from); b.paid = true; b.billed = b.billed || op.date; }
+    else {
+      const n = predictBills(a, 1)[0];
+      if (n) a.bills.push({ from: n.from, to: n.to, cents: Math.max(0, op.cents - fixedFor(a, billDays(n))), billed: op.date, paid: true });
+    }
+    refreshVariable(a);
   } else if (a.repeat === 'une-fois') a.active = false;
   else a.due = `${Number(a.due.slice(0, 4)) + 1}-${a.due.slice(5, 7)}`;
   a.lastPaid = op.date;
@@ -416,10 +474,10 @@ export function unpayAnnual(a, op) {
   if (a) {
     a.saved = (a.saved || 0) + (op.fromPot || 0);
     if (op.prevDue) a.due = op.prevDue;
-    if (op.prevHistory) { a.history = op.prevHistory; a.cents = forecastBill(a, a.due); }
+    if (op.prevBills) { a.bills = op.prevBills; refreshVariable(a); }
     a.active = true;
   }
-  for (const k of ['kind', 'annualId', 'fromPot', 'overflow', 'prevDue', 'prevHistory']) delete op[k];
+  for (const k of ['kind', 'annualId', 'fromPot', 'overflow', 'prevDue', 'prevBills']) delete op[k];
 }
 
 // ---------- épargne ----------
