@@ -299,3 +299,32 @@ test('il te reste : obligatoire + loisirs, le loyer pas encore passé est réser
   const plan = M.savingsPlan(s, [], '2026-12', 0);
   assert.equal(plan.parts.find((p) => p.id === 'imprevus').cents, 3000);
 });
+
+test('paiements récurrents : le budget les voit, ils suivent leur sous-catégorie, un disparu revient', () => {
+  const st = M.defaultState(new Date('2026-12-01'));
+  st.recurrents = [
+    { id: 'loy', label: 'Loyer', cents: 65000, day: 5, cat: 'loyer', active: true, since: '2026-12' },
+    { id: 'box', label: 'Box', cents: 3000, day: 28, cat: 'factures', active: true, since: '2026-12' },
+  ];
+  // le 19 : le loyer (le 5) est ajouté, la box (le 28) pas encore
+  const due = M.dueRecurrents(st, '2026-12-19', []);
+  assert.deepEqual(due.map((d) => d.op.recId), ['loy']);
+  const ops = due.map((d, i) => ({ id: 'o' + i, ...d.op }));
+  for (const d of due) st.recDone[d.key] = true;
+  const s = M.monthSummary(st, ops, '2026-12', '2026-12-19');
+  assert.equal(s.cats.find((c) => c.id === 'loyer').spent, 65000);
+  const rs = M.recStatus(st, ops, '2026-12', '2026-12-19');
+  assert.equal(rs.find((x) => x.r.id === 'loy').state, 'passe');
+  assert.equal(rs.find((x) => x.r.id === 'box').state, 'prevu');
+  assert.equal(rs.find((x) => x.r.id === 'box').date, '2026-12-28');
+  // le paiement du loyer a disparu (sans suppression à la main) : il est remis
+  assert.deepEqual(M.dueRecurrents(st, '2026-12-19', []).map((d) => d.op.recId), ['loy']);
+  // supprimé exprès : il ne revient pas
+  st.recDone['loy|2026-12'] = 'deleted';
+  assert.equal(M.dueRecurrents(st, '2026-12-19', []).length, 0);
+  // relié à une autre sous-catégorie : le paiement du mois suit
+  st.recurrents[0].cat = 'c-logement';
+  const moved = M.syncRecurrentOps(st, ops, '2026-12');
+  assert.equal(moved.length, 1);
+  assert.equal(ops[0].cat, 'c-logement');
+});

@@ -160,7 +160,7 @@ export function isUnusual(ops, op) {
 
 // ---------- paiements récurrents ----------
 /** Opérations à créer pour les paiements récurrents arrivés à échéance (jusqu'à 2 mois en arrière). */
-export function dueRecurrents(st, today) {
+export function dueRecurrents(st, today, ops = null) {
   const ym = ymOf(today);
   const out = [];
   for (const r of st.recurrents) {
@@ -168,7 +168,9 @@ export function dueRecurrents(st, today) {
     let m = r.since && monthsBetween(r.since, addMonths(ym, -2)) < 0 ? r.since : addMonths(ym, -2);
     for (; monthsBetween(m, ym) >= 0; m = addMonths(m, 1)) {
       const key = `${r.id}|${m}`;
-      if (st.recDone[key]) continue;
+      // déjà ajouté… sauf si, ce mois-ci, le paiement a disparu sans avoir été supprimé à la main : on le remet
+      const lost = ops && m === ym && st.recDone[key] === true && !ops.some((o) => o.recId === r.id && !o.ignored && o.date.startsWith(m));
+      if (st.recDone[key] && !lost) continue;
       const day = Math.min(r.day || 1, daysInMonth(m));
       const date = `${m}-${pad(day)}`;
       if (date > today) continue;
@@ -189,6 +191,28 @@ export function dueRecurrents(st, today) {
     }
   }
   return out;
+}
+/**
+ * Où en est chaque paiement récurrent ce mois-ci : passé (le paiement est dans le mois), prévu (son jour n'est pas
+ * encore arrivé), ou supprimé à la main. [{r, state:'passe'|'prevu'|'supprime', date, op}]
+ */
+export function recStatus(st, ops, ym, today) {
+  return st.recurrents.filter((r) => r.active && (!r.since || monthsBetween(r.since, ym) >= 0)).map((r) => {
+    const date = `${ym}-${pad(Math.min(r.day || 1, daysInMonth(ym)))}`;
+    const op = ops.find((o) => o.recId === r.id && !o.ignored && o.date.startsWith(ym));
+    const state = op ? 'passe' : st.recDone[`${r.id}|${ym}`] === 'deleted' ? 'supprime' : 'prevu';
+    return { r, state, date: op ? op.date : date, op, late: !op && state === 'prevu' && today && date <= today };
+  });
+}
+/** Un paiement récurrent modifié : le paiement de ce mois-ci suit (sous-catégorie, montant, jour). */
+export function syncRecurrentOps(st, ops, ym) {
+  const changed = [];
+  for (const o of ops) {
+    if (!o.recId || !o.date.startsWith(ym) || o.ignored) continue;
+    const r = st.recurrents.find((x) => x.id === o.recId);
+    if (r && o.cat !== r.cat && isExpense(o)) { o.cat = r.cat; changed.push(o); }
+  }
+  return changed;
 }
 export const recMonthly = (st, catId) => st.recurrents.filter((r) => r.active && (!catId || r.cat === catId)).reduce((s, r) => s + r.cents, 0);
 
