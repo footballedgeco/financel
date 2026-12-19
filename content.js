@@ -204,5 +204,30 @@ export const TERMS = {
   'net imposable': 'Ligne de ta fiche de paie qui sert à calculer l’impôt. Elle est un peu plus haute que le net payé.',
   'prélèvement à la source': 'L’impôt retiré directement de ton salaire chaque mois par ton employeur.',
   'coussin pour imprévus': 'De l’argent mis de côté sur un livret pour payer une panne, un médecin ou un mois difficile sans t’endetter. Cible : 3 mois de dépenses obligatoires.',
+  'dépense annuelle': 'Une facture qui tombe une fois par an (assurance, taxe, abonnement à l’année). L’app la prépare un peu chaque mois pour qu’elle ne te surprenne pas.',
+  'cagnotte': 'L’argent déjà mis de côté pour une dépense précise. Il reste sur ton livret jusqu’au jour où la facture tombe.',
   'diversification': 'Répartir son argent sur beaucoup de placements différents pour que la chute d’un seul ne fasse pas trop mal.',
+};
+
+// ---------- dépenses annuelles ----------
+export const ANNUAL_SUGGESTIONS = ['Assurance auto', 'Assurance habitation', 'Taxe foncière', 'Abonnement à l’année', 'Contrôle technique', 'Cotisation de sport', 'Frais de banque'];
+// Niveaux d'urgence : nom court, phrase, classe de couleur.
+export const LEVELS = {
+  maintenant: { name: 'Ce mois-ci', kind: 'bad', text: 'Elle tombe ce mois-ci.' },
+  urgent: { name: 'Urgent', kind: 'bad', text: 'Elle arrive bientôt : on met plus de côté pour elle.' },
+  rattraper: { name: 'À rattraper', kind: 'warn', text: 'Un peu de retard : un peu plus chaque mois pour la rattraper.' },
+  tranquille: { name: 'Tranquille', kind: 'ok', text: 'À ce rythme, elle sera prête à temps.' },
+  pret: { name: 'Prête', kind: 'ok', text: 'La cagnotte est pleine. Plus rien à mettre de côté.' },
+};
+
+// ---------- arbre de l'argent : ce que veut dire chaque branche ----------
+export const PARTS = {
+  salaire: { color: 'accent', text: 'Ton salaire net du mois, le point de départ de toute la répartition.' },
+  oblig: { color: 'lilac', text: 'Loyer, factures, assurances mensuelles : ils partent tout seuls chaque mois. L’app les compte d’office.' },
+  impots: { color: 'sand', text: 'Ce qui manque à l’impôt prélevé sur ta paie. On le met de côté jusqu’en août pour le solde de septembre.' },
+  annuel: { color: 'peach', text: 'Les factures qui tombent une fois par an. Un peu chaque mois, la plus proche d’abord, pour ne jamais être surprise.' },
+  saison: { color: 'mint', text: 'Cadeaux et vacances : une cagnotte qui grossit chaque mois pour le moment venu.' },
+  epargne: { color: 'sky', text: 'D’abord ton coussin pour imprévus, puis tes projets, puis investir. À virer sur ton livret.' },
+  facult: { color: 'rose', text: 'Ce que tu choisis de dépenser : courses, sorties, transport… C’est le « Il te reste » de l’accueil.' },
+  marge: { color: 'grey', text: 'Ce qui n’est attribué nulle part : il reste sur ton compte, en marge de sécurité.' },
 };

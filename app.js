@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -279,6 +279,13 @@ const ICONS = {
   investir: '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  annuel: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/><path d="M8 15h3"/>',
+  tree: '<path d="M4 6h4c4 0 4 6 8 6h4M8 6c4 0 4 12 8 12h4M4 6v0"/><circle cx="4" cy="6" r="1.5"/>',
+  apple: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  minus: '<path d="M5 12h14"/><circle cx="12" cy="12" r="9"/>',
+  inflow: '<circle cx="12" cy="12" r="9"/><path d="M12 7v10M7 12h10"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>',
+  hand: '<path d="M7 11V6a2 2 0 0 1 4 0v5M11 10V4a2 2 0 0 1 4 0v7M15 9a2 2 0 0 1 4 0v5a7 7 0 0 1-7 7h-1a6 6 0 0 1-5-3l-2-4a2 2 0 0 1 3-2l2 2"/>',
   chev: '<path d="M9 6l6 6-6 6"/>',
 };
 function icon(name, size = 24) {
@@ -368,7 +375,7 @@ function item(main, sub, right, onclick) {
 // Navigation : 4 onglets + écrans empilés
 // =====================================================================
 const nav = { tab: 'home', stack: [] };
-const TABS = [['home', 'Aujourd’hui'], ['budget', 'Budget'], ['epargne', 'Épargne'], ['investir', 'Investir']];
+const TABS = [['home', 'Aujourd’hui'], ['budget', 'Budget'], ['annuel', 'Annuel'], ['epargne', 'Épargne'], ['investir', 'Investir']];
 const S = {}; // écrans
 function current() { return nav.stack.length ? nav.stack[nav.stack.length - 1] : { name: nav.tab, params: {} }; }
 function render(keepScroll) {
@@ -395,7 +402,7 @@ function backBar(label = 'Retour', onclick = back) {
 function title(t, lead) { return [h('h1', null, t), lead ? h('p', { class: 'lead' }, rich(lead)) : null]; }
 const prevLabel = () => {
   const p = nav.stack.length > 1 ? nav.stack[nav.stack.length - 2] : { name: nav.tab };
-  return { home: 'Aujourd’hui', budget: 'Budget', epargne: 'Épargne', investir: 'Investir', reglages: 'Réglages', paiements: 'Mes paiements', impots: 'Impôts', attente: 'En attente', classer: 'Catégories', cat: 'Catégorie', historique: 'Mes paiements', recurrents: 'Récurrents', lecons: 'Leçons', cats: 'Catégories' }[p.name] || 'Retour';
+  return { home: 'Aujourd’hui', budget: 'Budget', annuel: 'Annuel', annuelEdit: 'Retour', arbre: 'Mon arbre', repartition: 'Répartition', epargne: 'Épargne', investir: 'Investir', reglages: 'Réglages', paiements: 'Mes paiements', impots: 'Impôts', attente: 'En attente', classer: 'Catégories', cat: 'Catégorie', historique: 'Mes paiements', recurrents: 'Récurrents', lecons: 'Leçons', cats: 'Catégories' }[p.name] || 'Retour';
 };
 
 // ---------- calculs du moment ----------
@@ -418,6 +425,16 @@ function todos() {
   }
   const pend = M.unclassified(OPS);
   if (pend.length) t.push({ text: `${plural(pend.length, 'paiement attend', 'paiements attendent')} d’être classé${pend.length > 1 ? 's' : ''}.`, btn: pend.length > 1 ? 'Les classer' : 'Le classer', act: () => go('classer') });
+  for (const a of M.annualsByUrgency(ST, ym)) {
+    if (a.st.monthsLeft > 1 || a.st.level === 'pret' || snoozed('ann:' + a.id)) continue;
+    const when = a.st.monthsLeft <= 0 ? 'Ce mois-ci' : `En ${M.monthName(a.due)}`;
+    t.push({ text: `${when} : ${a.name}, ${euro(a.cents)}. Sa cagnotte a ${euro(a.saved || 0)}${a.st.missing ? ` : il manque ${euro(a.st.missing)}` : ''}.`,
+      btn: 'Voir', act: () => go('annuelEdit', { id: a.id }), alt: 'Compris', altAct: () => snooze('ann:' + a.id, 10) });
+  }
+  if (ST.profile.onboarded && !ST.flags.annualIntro && !(ST.annuals || []).length && !snoozed('annIntro')) {
+    t.push({ text: 'Nouveau : tes dépenses annuelles. Assurance, taxe, abonnement à l’année : ajoute-les, l’app les prépare chaque mois.',
+      btn: 'Les ajouter', act: () => { nav.tab = 'annuel'; nav.stack = []; render(); }, alt: 'Plus tard', altAct: () => snooze('annIntro', 7) });
+  }
   if (!mo.validated && ST.profile.salary) t.push({ text: `Nouveau mois : voici ta répartition pour ${M.monthName(ym)}.`, btn: 'La voir', act: () => go('repartition') });
   const recThisMonth = OPS.filter((o) => o.origin === 'recurrent' && o.date.startsWith(ym) && !o.ignored);
   if (recThisMonth.length && !mo.recChecked) {
@@ -472,39 +489,54 @@ async function moveQuota(toId, fromId, cents) {
 S.home = () => {
   const ym = thisMonth();
   const sum = summary(ym);
-  const t = todos()[0];
+  const all = todos();
+  const t = all[0];
   const tot = M.debtTotals(ST);
+  const pctSpent = sum.freeQuota ? Math.min(100, Math.round((sum.freeSpent / sum.freeQuota) * 100)) : 0;
   const lightTxt = sum.light === 'ok' ? `Tout va bien · ${plural(sum.daysLeft, 'jour restant', 'jours restants')}`
-    : sum.light === 'warn' ? `Attention : ${sum.freeQuota ? Math.round((sum.freeSpent / sum.freeQuota) * 100) : 100} % dépensé`
+    : sum.light === 'warn' ? `Attention : ${pctSpent} % dépensé`
       : `Dépassé de ${euro(-sum.reste)}`;
+  const tree = treeNow();
+  const nextAnn = M.annualsByUrgency(ST, ym).filter((a) => a.st.level !== 'pret').sort((a, b) => a.due.localeCompare(b.due))[0];
+  const tab = (id) => () => { nav.tab = id; nav.stack = []; render(); };
+  const tile = (ic, label, onclick, attrs = {}) => h(attrs.for ? 'label' : 'button', { class: 'tile', onclick, ...attrs }, h('span', { class: 'ti' }, icon(ic, 22)), h('span', null, label));
   return [
     h('header', { class: 'top' },
       h('div', null, h('p', { class: 'date' }, longDate(today())), h('h1', null, 'Aujourd’hui')),
       h('button', { class: 'icon', 'aria-label': 'Réglages', onclick: () => go('reglages') }, icon('gear', 22))),
     sum.freeQuota > 0
-      ? h('section', { class: 'card' },
-        h('p', { class: 'muted' }, 'Il te reste pour finir le mois'),
+      ? h('section', { class: 'hero ' + sum.light, onclick: tab('budget'), role: 'button', 'aria-label': 'Voir le budget du mois' },
+        h('p', { class: 'hk' }, 'Il te reste pour finir le mois'),
         h('p', { class: 'huge' }, euro(Math.max(0, sum.reste))),
-        statusLine(sum.light, lightTxt),
-        sum.reste > 0 ? h('p', { class: 'muted' }, `Soit environ ${euro(sum.perDay)} par jour pour tes dépenses libres.`) : h('p', { class: 'muted' }, 'Tes dépenses libres du mois sont atteintes. Les obligatoires restent couvertes.'))
+        h('div', { class: 'hbar' }, h('span', { style: `width:${pctSpent}%` })),
+        h('div', { class: 'between' }, h('span', { class: 'hs' }, h('span', { class: 'light' }), lightTxt),
+          sum.reste > 0 ? h('span', { class: 'hs' }, `≈ ${euro(sum.perDay)} / jour`) : null))
       : h('section', { class: 'card' }, h('h2', null, 'Ton budget n’est pas encore prêt'),
         h('p', { class: 'muted' }, 'Indique ton salaire et valide ta répartition : l’app saura ce qu’il te reste chaque jour.'),
         h('button', { onclick: () => go(ST.profile.onboarded ? 'repartition' : 'onb') }, 'Préparer mon budget')),
-    t ? h('section', { class: 'todo' },
-      h('p', { class: 'kicker' }, 'À faire maintenant'),
-      h('p', { class: 't' }, t.text),
-      h('div', { class: 'row', style: 'flex-wrap:wrap' },
-        h('button', { class: 'strong inline', onclick: t.act }, t.btn),
-        t.alt ? h('button', { class: 'link', onclick: t.altAct }, t.alt) : null))
-      : h('section', { class: 'todo' }, h('p', { class: 'kicker' }, 'À faire maintenant'), h('p', { class: 't' }, 'Rien pour l’instant. Profite de ta journée !')),
-    h('label', { class: 'btn secondary', for: 'import-file', role: 'button' }, 'Récupérer mes paiements Apple Pay'),
-    h('div', { class: 'links' },
-      h('button', { class: 'link', onclick: () => go('ajout', { sens: 'out' }) }, '+ Ajouter un paiement à la main'),
-      h('button', { class: 'link', onclick: () => go('ajout', { sens: 'in' }) }, '+ Ajouter une entrée d’argent'),
-      h('button', { class: 'link', onclick: () => go('paiements') }, 'Mes paiements et le point de la semaine'),
-      h('button', { class: 'link', onclick: () => { nav.tab = 'budget'; nav.stack = []; render(); } }, 'Voir le détail du mois'),
-      tot.open.length ? h('button', { class: 'link', onclick: () => go('attente') },
-        `En attente : ${[tot.owed ? 'on me doit ' + euro(tot.owed) : '', tot.owe ? 'je dois ' + euro(tot.owe) : ''].filter(Boolean).join(' · ')}`) : null),
+    h('section', { class: 'todo' },
+      h('div', { class: 'between' }, h('p', { class: 'kicker' }, 'À faire maintenant'), all.length > 1 ? h('span', { class: 'count' }, `1 sur ${all.length}`) : null),
+      t ? [h('p', { class: 't' }, t.text),
+        h('div', { class: 'row', style: 'flex-wrap:wrap' },
+          h('button', { class: 'strong inline', onclick: t.act }, t.btn),
+          t.alt ? h('button', { class: 'link', onclick: t.altAct }, t.alt) : null)]
+        : h('p', { class: 't' }, 'Rien pour l’instant. Profite de ta journée !')),
+    h('div', { class: 'tiles' },
+      tile('apple', 'Récupérer Apple Pay', null, { for: 'import-file', role: 'button' }),
+      tile('minus', 'Dépense à la main', () => go('ajout', { sens: 'out' })),
+      tile('inflow', 'Entrée d’argent', () => go('ajout', { sens: 'in' })),
+      tile('list', 'Mes paiements', () => go('paiements'))),
+    tree.salary > 0 && tree.parts.length ? h('section', { class: 'card tree-mini', onclick: () => go('arbre'), role: 'button', 'aria-label': 'Ouvrir l’arbre de ton argent' },
+      h('div', { class: 'between' }, h('h2', null, 'Où va ton salaire'), h('span', { class: 'go' }, 'Voir l’arbre ', icon('chev', 16))),
+      sankey(tree, { compact: true })) : null,
+    nextAnn ? h('button', { class: 'card annual', onclick: () => go('annuelEdit', { id: nextAnn.id }) },
+      h('div', { class: 'between' }, h('span', { class: 'kicker' }, 'Prochaine dépense annuelle'), levelBadge(nextAnn.st.level)),
+      h('div', { class: 'between' }, h('strong', null, nextAnn.name), h('span', { class: 'amt' }, euro(nextAnn.cents))),
+      bar(nextAnn.saved || 0, nextAnn.cents, 'acc'),
+      h('span', { class: 'small' }, `${dueText(nextAnn)} · ${euro(nextAnn.saved || 0)} prêts`)) : null,
+    tot.open.length ? h('button', { class: 'card pending', onclick: () => go('attente') },
+      h('div', { class: 'between' }, h('span', { class: 'kicker' }, 'En attente'), icon('chev', 18)),
+      h('span', null, [tot.owed ? 'On me doit ' + euro(tot.owed) : '', tot.owe ? 'je dois ' + euro(tot.owe) : ''].filter(Boolean).join(' · '))) : null,
   ];
 };
 
@@ -558,6 +590,7 @@ S.classer = ({ id }) => {
   const idx = pend.findIndex((o) => o.id === op.id);
   const quick = M.quickCats(ST, OPS);
   const ORIG = { raccourci: 'Apple Pay en magasin', eclair: 'Ajout éclair', manuel: 'Ajouté à la main', recurrent: 'Paiement récurrent' };
+  const sugg = op.kind !== 'annuel' ? M.matchAnnual(ST, op) : null;
   return [
     backBar(prevLabel()),
     ...title(idx >= 0 ? `Paiement ${idx + 1} sur ${pend.length}` : 'Changer de catégorie', 'Choisis sa catégorie. Un toucher suffit.'),
@@ -565,10 +598,15 @@ S.classer = ({ id }) => {
       h('p', { class: 'huge' }, euro(Math.abs(op.cents), true)),
       h('p', { class: 'muted' }, longDate(op.date) + (op.cents < 0 ? ' · remboursement reçu' : '')),
       h('p', { class: 'small' }, ORIG[op.origin] || '')),
+    sugg ? h('section', { class: 'todo' },
+      h('p', { class: 'kicker' }, 'Dépense annuelle attendue'),
+      h('p', { class: 't' }, `C’est « ${sugg.name} » (${euro(sugg.cents)}, prévue en ${M.monthName(sugg.due)}) ?`),
+      h('button', { class: 'strong inline', onclick: () => payAnnualOp(op, sugg) }, 'Oui, payée par sa cagnotte')) : null,
     h('div', { class: 'grid2' },
       quick.map((cid) => { const c = M.catById(ST, cid); return h('button', { class: 'catbtn c-' + (c.color || 'grey'), onclick: () => classify(op, cid) }, c.name); }),
       h('button', { class: 'catbtn c-grey', onclick: () => go('autre', { id: op.id }) }, 'Autre')),
     h('div', { class: 'links' },
+      M.activeAnnuals(ST).length ? h('button', { class: 'link', onclick: () => go('annuelPick', { id: op.id }) }, 'C’est une de mes dépenses annuelles') : null,
       h('button', { class: 'link', onclick: () => go('avance', { id: op.id }) }, 'C’est une avance à me faire rembourser'),
       h('button', { class: 'link', onclick: () => markTransfer(op) }, 'C’est un virement entre mes comptes'),
       h('button', { class: 'link', onclick: () => removeOp(op) }, 'Ce n’est pas un paiement : le supprimer')),
@@ -576,7 +614,8 @@ S.classer = ({ id }) => {
   ];
 };
 async function classify(op, catId, note) {
-  const wasNew = !op.cat;
+  const wasNew = !op.cat && op.kind !== 'annuel';
+  releaseAnnual(op);
   op.cat = catId;
   op.kind = 'depense';
   if (note !== undefined) op.note = note;
@@ -594,12 +633,13 @@ async function classify(op, catId, note) {
 }
 function afterClassify(wasNew) {
   // on revient à la liste si on vient de « Préciser » ou d'une fiche
-  while (nav.stack.length && ['autre', 'avance'].includes(current().name)) nav.stack.pop();
+  while (nav.stack.length && ['autre', 'avance', 'annuelPick'].includes(current().name)) nav.stack.pop();
   if (wasNew && M.unclassified(OPS).length) {
     if (current().name === 'classer') { nav.stack[nav.stack.length - 1].params = {}; render(); } else go('classer');
   } else if (current().name === 'classer') back(); else render();
 }
 async function markTransfer(op) {
+  releaseAnnual(op);
   op.kind = 'virement'; delete op.cat;
   const pair = M.findTransferPair(OPS, op);
   const list = [op];
@@ -612,6 +652,7 @@ async function removeOp(op) {
   const r = await ask('Supprimer ce paiement ?', `${euro(Math.abs(op.cents), true)} du ${frDate(op.date)}. Il ne comptera plus nulle part.`,
     [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]);
   if (!r) return;
+  if (op.kind === 'annuel') { releaseAnnual(op); await saveState(); }
   if (op.origin === 'raccourci' || op.origin === 'eclair') { op.ignored = true; await saveOps([op]); } // gardé caché : le fichier ne le recrée pas
   else await deleteOp(op);
   if (op.recId) toast('Supprimé. Le paiement récurrent continue les autres mois.'); else toast('Supprimé.');
@@ -666,6 +707,7 @@ S.avance = ({ id }) => {
     h('button', { onclick: async () => {
       const name = who.value.trim();
       if (!name) return toast('Indique qui doit te rembourser.');
+      releaseAnnual(op);
       op.kind = 'avance'; delete op.cat;
       ST.debts.push({ id: uid(), dir: 'owed', who: name, cents: Math.abs(op.cents), paid: 0, createdAt: new Date().toISOString(), remindDays: Number(days.value) || null, opId: op.id, done: false, why: 'avance' });
       await saveOps([op]); await saveState();
@@ -789,6 +831,7 @@ function catLabel(o) {
   if (o.kind === 'virement') return 'Virement entre mes comptes';
   if (o.kind === 'avance') { const d = ST.debts.find((x) => x.opId === o.id); return 'Avance' + (d ? ' · ' + d.who : ''); }
   if (o.kind === 'rembourse') return 'Remboursement reçu';
+  if (o.kind === 'annuel') return 'Dépense annuelle · ' + ((annualById(o.annualId) || {}).name || '');
   if (o.kind === 'emprunt') return 'Argent emprunté';
   if (o.sens === 'in') return { salaire: 'Salaire', virement: 'Virement reçu', autre: 'Entrée d’argent' }[o.income] || 'Entrée d’argent';
   if (o.ignored) return 'Doublon écarté';
@@ -821,11 +864,12 @@ S.op = ({ id }) => {
       h('p', { class: 'muted' }, longDate(o.date)),
       h('p', null, catLabel(o)),
       h('p', { class: 'small' }, ORIG[o.origin] || '')),
-    o.sens === 'out' ? h('button', { onclick: () => go('classer', { id: o.id }) }, o.cat || o.kind ? 'Changer de catégorie' : 'Classer') : null,
+    o.sens === 'out' && o.kind !== 'annuel' ? h('button', { onclick: () => go('classer', { id: o.id }) }, o.cat || o.kind ? 'Changer de catégorie' : 'Classer') : null,
     o.kind && o.kind !== 'depense' && o.sens === 'out' ? h('button', { class: 'secondary', onclick: async () => {
       if (o.kind === 'avance') ST.debts = ST.debts.filter((d) => d.opId !== o.id);
+      releaseAnnual(o);
       o.kind = 'depense'; await saveOps([o]); await saveState(); replace('classer', { id: o.id });
-    } }, 'Ce n’est pas un virement ni une avance') : null,
+    } }, o.kind === 'annuel' ? 'Ce n’est pas une dépense annuelle' : 'Ce n’est pas un virement ni une avance') : null,
     o.origin === 'manuel' ? h('button', { class: 'secondary', onclick: async () => {
       const c = await askAmount('Nouveau montant', null, (Math.abs(o.cents) / 100).toLocaleString('fr-FR'));
       if (c) { o.cents = o.cents < 0 ? -c : c; await saveOps([o]); render(); }
@@ -898,6 +942,8 @@ S.budget = () => {
         h('button', { class: 'icon', 'aria-label': 'Mois précédent', onclick: () => setYm(-1) }, '‹'),
         h('button', { class: 'icon', 'aria-label': 'Mois suivant', disabled: isNow, onclick: () => setYm(1) }, '›'))),
     h('p', { class: 'lead' }, 'Tes dépenses libres. Loyer et factures sont déjà comptés.'),
+    h('button', { class: 'card treelink', onclick: () => go('arbre') }, h('span', { class: 'ti' }, icon('tree', 22)), h('span', null, h('strong', null, 'L’arbre de ton argent'), h('span', { class: 'sub' }, 'Où va chaque euro de ton salaire')), icon('chev', 18)),
+    sum.annualPaid ? h('p', { class: 'small' }, `Dépenses annuelles payées ce mois-ci : ${euro(sum.annualPaid)}, dont ${euro(sum.annualOverflow)} hors cagnotte.`) : null,
     sum.freeQuota === 0 ? h('section', { class: 'card' }, h('p', null, 'Aucun montant prévu pour l’instant.'), h('button', { onclick: () => go('repartition') }, 'Préparer ma répartition')) : null,
     h('section', { class: 'card', style: 'padding-top:8px;padding-bottom:8px' }, sum.free.filter((c) => c.quota || c.spent).map((c, i) => h('button', {
       class: 'budrow', style: i ? 'border-top:1px solid var(--line)' : '', onclick: () => go('cat', { id: c.id, ym }),
@@ -987,6 +1033,12 @@ S.catEdit = ({ id }) => {
 };
 
 // ---------- répartition ----------
+/** L'arbre tel qu'il serait avec cette répartition (sans rien enregistrer). */
+function previewTree(split, ym, taxMonthly) {
+  const st = structuredClone(ST);
+  M.applySplit(st, split, ym);
+  return M.moneyTree(st, OPS, ym, taxMonthly);
+}
 S.repartition = () => {
   const ym = thisMonth();
   const tp = taxNow();
@@ -994,6 +1046,7 @@ S.repartition = () => {
   const lines = [
     ['Obligatoires', split.oblig, 'loyer, factures, prêts'],
     ['Impôts', split.taxMonthly, 'le solde de septembre'],
+    ['Dépenses annuelles', split.annual, split.annualDueNow ? 'dont ' + euro(split.annualDueNow) + ' à payer ce mois-ci' : 'assurance, taxe… préparées chaque mois'],
     ['Dépenses de saison', split.saison, 'cadeaux, vacances'],
     ['Épargne', split.savings, 'coussin, projets, investir'],
     ['Dépenses libres', split.free, 'courses, sorties, transport…'],
@@ -1008,8 +1061,11 @@ S.repartition = () => {
         const v = await askAmount('Ton salaire net par mois', 'Le montant qui arrive sur ton compte (après impôt prélevé).', ST.profile.salary ? (ST.profile.salary / 100).toLocaleString('fr-FR') : '');
         if (v) { ST.profile.salary = v; await saveState(); render(true); }
       } }, split.salary ? euro(split.salary) : 'Indiquer')),
-      h('ul', { class: 'list' }, lines.map(([l, v, sub]) => item(l, sub, euro(v)))),
+      h('ul', { class: 'list' }, lines.filter(([l, v]) => v > 0 || l === 'Épargne' || l === 'Dépenses libres').map(([l, v, sub]) => item(l, sub, euro(v)))),
+      split.annualNeed > split.annualSave ? h('p', { class: 'msg warn' }, `Tes dépenses annuelles demanderaient ${euro(split.annualNeed)} ce mois-ci : le salaire ne suffit pas pour tout. Les plus urgentes passent d’abord, les autres sont « à rattraper ».`) : null,
+      split.annual > 0 && split.savings < Math.round(split.salary * 0.2 / 1000) * 1000 ? h('p', { class: 'small' }, 'Tes dépenses annuelles passent avant l’épargne ce mois-ci : une facture datée ne peut pas attendre.') : null,
       left > 0 ? h('p', { class: 'small' }, `Il reste ${euro(left)} non attribués : ils restent sur ton compte, en marge de sécurité.`) : null),
+    split.salary ? h('section', { class: 'card tree-card' }, h('h3', null, 'En image'), sankey(previewTree(split, ym, tp.monthly), { onNode: explainNode })) : null,
     h('details', { class: 'card' }, h('summary', null, 'Détail des dépenses libres'),
       h('ul', { class: 'list' }, free.map((c) => item(c.name, null, euro(split.quotas[c.id] || 0))))),
     split.salary ? h('button', { onclick: async () => {
@@ -1119,10 +1175,12 @@ S.epargne = () => {
       : plan.total > 0 ? h('section', { class: 'card' },
         h('p', { class: 'muted' }, 'Ce mois-ci, mets de côté'),
         h('p', { class: 'big' }, euro(plan.total)),
-        h('ul', { class: 'list' }, plan.parts.map((p) => item(envName(p.id), null, euro(p.cents)))),
+        h('ul', { class: 'list' }, plan.parts.map((p) => item(p.annual ? (annualById(p.annual) || {}).name : envName(p.id), p.annual ? 'dépense annuelle' : null, euro(p.cents)))),
         h('p', { class: 'small' }, 'Fais un virement vers ton livret (ou ton placement), puis touche « C’est fait ».'),
         h('button', { onclick: async () => {
-          for (const p of plan.parts) M.env(ST, p.id).saved += p.cents;
+          for (const p of plan.parts) {
+            if (p.annual) { const a = annualById(p.annual); if (a) a.saved = (a.saved || 0) + p.cents; } else M.env(ST, p.id).saved += p.cents;
+          }
           ST.months[ym] = { ...mo, saved: true, savedTotal: plan.total, savedParts: plan.parts };
           await saveState(); toast('Bravo ! Ton épargne avance.'); render(true);
         } }, 'C’est fait'))
@@ -1140,6 +1198,7 @@ S.epargne = () => {
     h('button', { class: 'secondary', onclick: () => go('projetNew') }, '+ Nouveau projet (vacances, permis…)'),
     h('div', { class: 'links' },
       h('button', { class: 'link', onclick: () => go('impots') }, 'Mes impôts'),
+      h('button', { class: 'link', onclick: () => { nav.tab = 'annuel'; nav.stack = []; render(); } }, 'Mes dépenses annuelles'),
       h('button', { class: 'link', onclick: () => go('attente') }, `Avances et prêts${tot.open.length ? ` · on me doit ${euro(tot.owed)}, je dois ${euro(tot.owe)}` : ''}`)),
   ];
 };
@@ -1463,11 +1522,11 @@ S.placements = () => {
 S.onb = () => {
   const step = ST.profile.onboardStep || 0;
   const next = async (patch) => { if (patch) patch(); ST.profile.onboardStep = step + 1; await saveState(); render(); };
-  const prog = step ? h('p', { class: 'progress' }, `ÉTAPE ${step} SUR 6`) : null;
+  const prog = step ? h('div', { class: 'onbprog' }, h('p', { class: 'progress' }, `ÉTAPE ${step} SUR 7`), h('div', { class: 'dots' }, [1, 2, 3, 4, 5, 6, 7].map((i) => h('span', { class: i <= step ? 'on' : '' })))) : null;
   const skip = (txt = 'Je le ferai plus tard') => h('button', { class: 'link', onclick: () => next() }, txt);
   if (step === 0) {
     return [prog, ...title('Bienvenue !', null),
-      h('section', { class: 'card' }, h('p', null, 'On règle FinanceL en 6 petites étapes, une question à la fois. Environ 5 minutes.'),
+      h('section', { class: 'card' }, h('p', null, 'On règle FinanceL en 7 petites étapes, une question à la fois. Environ 5 minutes.'),
         h('p', { class: 'muted' }, 'Tout reste sur ton iPhone. Tu pourras tout changer plus tard dans Réglages.')),
       h('button', { onclick: () => next() }, 'C’est parti')];
   }
@@ -1504,6 +1563,14 @@ S.onb = () => {
       h('button', { onclick: async () => { await applyRecurrents(); next(); } }, others.length ? 'C’est tout' : 'Je n’en ai pas d’autre')];
   }
   if (step === 5) {
+    const list = ST.annuals || [];
+    return [prog, ...title('Des dépenses une fois par an ?', 'Assurance, taxe foncière, abonnement payé à l’année… Celles qui te surprennent. L’app les préparera un peu chaque mois.'),
+      list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map((a) => item(a.name, cap(M.monthName(a.due)), euro(a.cents))))) : null,
+      h('div', { class: 'chips' }, C.ANNUAL_SUGGESTIONS.slice(0, 5).map((n) => h('button', { class: 'chip', onclick: () => go('annuelEdit', { name: n }) }, '+ ' + n))),
+      h('button', { class: 'secondary', onclick: () => go('annuelEdit', {}) }, '+ Ajouter une dépense annuelle'),
+      h('button', { onclick: () => next(() => { ST.flags.annualIntro = true; }) }, list.length ? 'C’est tout' : 'Je n’en ai pas')];
+  }
+  if (step === 6) {
     return [prog, ...title('Tes paiements Apple Pay', 'Deux raccourcis notent le montant et la date de tes paiements, rien d’autre. À installer une fois.'),
       h('section', { class: 'card' }, h('ol', { class: 'steps' },
         h('li', null, 'En magasin : une automatisation note chaque paiement Apple Pay.'),
@@ -1512,11 +1579,13 @@ S.onb = () => {
       h('a', { class: 'btn', href: 'guide.html' }, 'Ouvrir le pas-à-pas'),
       skip('C’est fait, ou je le ferai plus tard')];
   }
-  // étape 6 : la répartition
+  // étape 7 : la répartition, en arbre
   const split = M.proposeSplit(ST, OPS, thisMonth(), 0);
-  return [prog, ...title('Ta répartition', 'Voici comment l’app propose de partager ton salaire chaque mois.'),
+  return [prog, ...title('Ta répartition', 'Voici comment l’app propose de partager ton salaire chaque mois. Touche une branche pour savoir à quoi elle sert.'),
+    h('section', { class: 'card tree-card' }, sankey(previewTree(split, thisMonth(), 0), { onNode: explainNode })),
     h('section', { class: 'card' }, h('ul', { class: 'list' },
       item('Obligatoires', 'loyer, factures', euro(split.oblig)),
+      split.annual ? item('Dépenses annuelles', 'préparées chaque mois', euro(split.annual)) : null,
       item('Dépenses de saison', 'cadeaux, vacances', euro(split.saison)),
       item('Épargne', 'coussin, projets', euro(split.savings)),
       item('Dépenses libres', 'courses, sorties…', euro(split.free)))),
@@ -1545,6 +1614,8 @@ S.reglages = () => [
     item('Mon salaire et ma répartition', ST.profile.salary ? euro(ST.profile.salary) + ' par mois' : null, null, () => go('repartition')),
     item('Mes catégories', null, null, () => go('cats')),
     item('Mes paiements récurrents', null, null, () => go('recurrents')),
+    item('Mes dépenses annuelles', null, null, () => { nav.tab = 'annuel'; nav.stack = []; render(); }),
+    item('L’arbre de mon argent', null, null, () => go('arbre')),
     item('Mes paiements', null, null, () => go('paiements')),
     item('Mes deux comptes', null, null, () => go('comptes')),
     item('Avances et prêts', null, null, () => go('attente')),
@@ -1688,5 +1759,317 @@ async function wipe() {
   await V.wipeAll();
   location.reload();
 }
+
+// =====================================================================
+// Arbre de l'argent : schéma en flux (salaire → grandes parts → postes)
+// =====================================================================
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' }[c]));
+const shortName = (s, n = 22) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+const partColor = (id) => `var(--f-${(C.PARTS[id] || C.PARTS.marge).color})`;
+function treeNow() { return M.moneyTree(ST, OPS, thisMonth(), taxNow().monthly); }
+
+/** Dessine l'arbre. compact : seulement salaire → parts (carte de l'accueil). onNode(node, part) au toucher. */
+function sankey(tree, { compact = false, onNode } = {}) {
+  const W = 360;
+  const total = tree.total || 1;
+  const parts = tree.parts;
+  const ribbon = (xa, a0, a1, xb, b0, b1) => {
+    const xm = (xa + xb) / 2;
+    return `M${xa} ${a0}C${xm} ${a0} ${xm} ${b0} ${xb} ${b0}L${xb} ${b1}C${xm} ${b1} ${xm} ${a1} ${xa} ${a1}Z`;
+  };
+  const pill = (x, y, lines, anchor, size) => {
+    const w = Math.max(...lines.map((l) => l.t.length)) * size * 0.56 + 12;
+    const hgt = lines.length * (size + 3) + 6;
+    const rx = anchor === 'end' ? x - w + 6 : x - 6;
+    const texts = lines.map((l, i) => `<text x="${x}" y="${y - hgt / 2 + 3 + (i + 1) * (size + 3) - 3}" text-anchor="${anchor}" font-size="${size}" font-weight="${l.b ? 700 : 500}" fill="var(--ink)">${esc(l.t)}</text>`).join('');
+    return `<rect x="${rx}" y="${y - hgt / 2}" width="${w}" height="${hgt}" rx="7" fill="var(--card)" fill-opacity=".88"/>${texts}`;
+  };
+  let svg = '';
+  let H;
+  if (compact) {
+    const gap = 6, minH = 16;
+    H = Math.max(150, parts.length * (minH + gap));
+    const k = (H - gap * (parts.length - 1)) / total;
+    let y = 0;
+    const x0 = 0, w0 = 16, x1 = W - 10;
+    svg += `<rect x="${x0}" y="0" width="${w0}" height="${H}" rx="5" fill="${partColor('salaire')}"/>`;
+    let ys = 0;
+    for (const p of parts) {
+      const ph = Math.max(minH, p.cents * k);
+      const sh = (p.cents / total) * H;
+      svg += `<path class="rib" d="${ribbon(x0 + w0, ys, ys + sh, x1, y, y + ph)}" fill="${partColor(p.id)}" fill-opacity=".38"/>`;
+      svg += `<g data-node="${p.id}"><rect x="${x1}" y="${y}" width="10" height="${ph}" rx="4" fill="${partColor(p.id)}"/>${pill(x1 - 8, y + ph / 2, [{ t: `${p.label} · ${euro(p.cents)}` }], 'end', 11.5)}</g>`;
+      ys += sh; y += ph + gap;
+    }
+    H = Math.max(H, y - gap);
+  } else {
+    const leaves = parts.flatMap((p) => p.children.map((c) => ({ ...c, part: p.id })));
+    const gapL = 5, gapG = 12, minL = 20, minP = 34;
+    const target = Math.max(380, leaves.length * (minL + gapL) + parts.length * gapG);
+    const kL = (target - gapL * leaves.length - gapG * parts.length) / total;
+    const x0 = 0, w0 = 24, x1 = 168, w1 = 10, x2 = W - 10;
+    // postes
+    let y = 0;
+    const pos = {};
+    for (const p of parts) {
+      pos[p.id] = { l0: y };
+      for (const c of p.children) {
+        const lh = Math.max(minL, c.cents * kL);
+        c.y0 = y; c.y1 = y + lh; y += lh + gapL;
+      }
+      pos[p.id].l1 = y - gapL; y += gapG;
+    }
+    H = y - gapG;
+    // grandes parts : centrées sur leurs postes, sans se chevaucher
+    const kP = (H - gapG * (parts.length - 1)) / total;
+    let floor = 0;
+    for (const p of parts) {
+      const ph = Math.max(minP, p.cents * kP);
+      const mid = (pos[p.id].l0 + pos[p.id].l1) / 2;
+      p.y0 = Math.max(floor, mid - ph / 2); p.y1 = p.y0 + ph; floor = p.y1 + 8;
+    }
+    if (floor - 8 > H) H = floor - 8;
+    // salaire → parts
+    svg += `<rect x="${x0}" y="0" width="${w0}" height="${H}" rx="7" fill="${partColor('salaire')}"/>`;
+    svg += `<g data-node="salaire"><rect x="${x0}" y="0" width="${w0}" height="${H}" fill="transparent"/><text transform="translate(${x0 + w0 / 2 + 4.5} ${H / 2}) rotate(-90)" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">Salaire · ${esc(euro(tree.salary))}</text></g>`;
+    let ys = 0;
+    for (const p of parts) {
+      const sh = (p.cents / total) * H;
+      svg += `<path class="rib" d="${ribbon(x0 + w0, ys, ys + sh, x1, p.y0, p.y1)}" fill="${partColor(p.id)}" fill-opacity=".32"/>`;
+      ys += sh;
+      // parts → postes
+      let yp = p.y0;
+      for (const c of p.children) {
+        const sh2 = p.cents ? (c.cents / p.cents) * (p.y1 - p.y0) : 0;
+        svg += `<path class="rib" d="${ribbon(x1 + w1, yp, yp + sh2, x2, c.y0, c.y1)}" fill="${partColor(p.id)}" fill-opacity=".22"/>`;
+        yp += sh2;
+      }
+    }
+    for (const p of parts) {
+      for (const c of p.children) {
+        svg += `<g data-node="${esc(c.id)}" data-part="${p.id}"><rect x="${x2}" y="${c.y0}" width="10" height="${c.y1 - c.y0}" rx="4" fill="${partColor(p.id)}"/>${pill(x2 - 8, (c.y0 + c.y1) / 2, [{ t: `${shortName(c.label)} · ${euro(c.cents)}` }], 'end', 11)}</g>`;
+      }
+      svg += `<g data-node="${p.id}"><rect x="${x1}" y="${p.y0}" width="${w1}" height="${p.y1 - p.y0}" rx="4" fill="${partColor(p.id)}"/>${pill(x1 - 8, (p.y0 + p.y1) / 2, [{ t: p.label, b: true }, { t: euro(p.cents) }], 'end', 11)}</g>`;
+    }
+  }
+  const box = h('div', { class: 'sankey' + (compact ? ' compact' : '') });
+  box.innerHTML = `<svg viewBox="-2 -2 ${W + 4} ${H + 4}" width="100%" role="img" aria-label="Répartition de ton salaire" font-family="inherit">${svg}</svg>`;
+  if (onNode) {
+    box.addEventListener('click', (e) => {
+      const g = e.target.closest('[data-node]');
+      if (!g) return onNode(null);
+      const id = g.getAttribute('data-node');
+      const part = parts.find((p) => p.id === id);
+      if (part) return onNode(part, part);
+      const owner = parts.find((p) => p.id === g.getAttribute('data-part'));
+      if (id === 'salaire') return onNode({ id: 'salaire', label: 'Salaire', cents: tree.salary }, null);
+      return onNode(owner && owner.children.find((c) => c.id === id), owner);
+    });
+  }
+  return box;
+}
+/** Explication d'une branche touchée, avec où aller pour la régler. */
+function explainNode(node, part) {
+  if (!node) return;
+  const pid = part ? part.id : node.id;
+  const info = C.PARTS[pid] || C.PARTS.marge;
+  const tab = (t) => () => { closeOverlay(); nav.tab = t; nav.stack = []; render(); };
+  const to = (name, params) => () => { closeOverlay(); go(name, params); };
+  let act = null;
+  if (node.cat) act = ['Voir cette catégorie', to('cat', { id: node.cat })];
+  else if (node.annual) act = ['Voir cette dépense', to('annuelEdit', { id: node.annual })];
+  else if (node.env === 'impots' || pid === 'impots') act = ['Voir mes impôts', to('impots')];
+  else if (node.env) act = ['Voir cette enveloppe', to('env', { id: node.env })];
+  else if (pid === 'annuel') act = ['Mes dépenses annuelles', tab('annuel')];
+  else if (pid === 'epargne') act = ['Mon épargne', tab('epargne')];
+  else if (pid === 'facult' || pid === 'saison' || pid === 'oblig') act = ['Voir le budget', tab('budget')];
+  else if (pid === 'salaire') act = ['Changer mon salaire', to('repartition')];
+  const pct = treeNow().total ? Math.round((node.cents / treeNow().total) * 100) : 0;
+  sheet([
+    h('p', { class: 'kicker', style: `color:${partColor(pid)}` }, part && part.id !== node.id ? part.label : pid === 'salaire' ? 'Ce qui entre' : 'Une part de ton salaire'),
+    h('h2', null, node.label),
+    h('p', { class: 'big' }, euro(node.cents)),
+    pid !== 'salaire' ? h('p', { class: 'muted' }, `${pct} % de ton salaire, chaque mois.`) : null,
+    h('p', null, info.text),
+    act ? h('button', { onclick: act[1] }, act[0]) : null,
+    h('button', { class: 'link', onclick: () => closeOverlay() }, 'Fermer'),
+  ]);
+}
+S.arbre = () => {
+  const tree = treeNow();
+  const ready = tree.salary > 0 && tree.parts.length;
+  return [
+    backBar(prevLabel()),
+    ...title('L’arbre de ton argent', 'Ce qui entre à gauche, où ça va à droite. Touche une branche pour savoir à quoi elle sert.'),
+    ready ? h('section', { class: 'card tree-card' }, sankey(tree, { onNode: explainNode })) : h('section', { class: 'card' }, h('p', null, 'Indique ton salaire et valide ta répartition : ton arbre apparaîtra ici.'), h('button', { onclick: () => go('repartition') }, 'Ma répartition')),
+    ready ? h('section', { class: 'legend' }, tree.parts.map((p) => h('button', { class: 'leg', onclick: () => explainNode(p, p) },
+      h('span', { class: 'sw', style: `background:${partColor(p.id)}` }), h('span', null, p.label), h('span', { class: 'amt' }, euro(p.cents))))) : null,
+    h('p', { class: 'small' }, 'Les montants sont ceux prévus pour le mois. Ce que tu as déjà dépensé est dans Budget.'),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('repartition') }, 'Changer ma répartition'),
+      h('button', { class: 'link', onclick: () => go('ajout', { sens: 'in' }) }, '+ Ajouter une entrée d’argent')),
+  ];
+};
+
+// =====================================================================
+// Dépenses annuelles
+// =====================================================================
+const annualById = (id) => (ST.annuals || []).find((a) => a.id === id);
+function dueText(a, ym = thisMonth()) {
+  const n = M.monthsBetween(ym, a.due);
+  const when = cap(M.monthName(a.due, a.due.slice(0, 4) !== ym.slice(0, 4)));
+  if (n < 0) return `${when} · en retard`;
+  if (n === 0) return `${when} · ce mois-ci`;
+  return `${when} · dans ${plural(n, 'mois', 'mois')}`;
+}
+function levelBadge(level) {
+  const L = C.LEVELS[level];
+  return h('span', { class: 'badge ' + L.kind }, L.name);
+}
+/** Si un paiement de type dépense annuelle est reclassé ailleurs : la cagnotte et l'échéance reviennent. */
+function releaseAnnual(op) {
+  if (op.kind !== 'annuel') return;
+  M.unpayAnnual(annualById(op.annualId), op);
+}
+async function payAnnualOp(op, a) {
+  releaseAnnual(op);
+  const r = M.payAnnual(a, op);
+  await saveOps([op]); await saveState();
+  toast(r.overflow === 0 ? `${a.name} payée par sa cagnotte. Rien ne bouge dans ton budget.`
+    : r.fromPot > 0 ? `${a.name} payée : ${euro(r.fromPot, true)} pris sur sa cagnotte, ${euro(r.overflow, true)} sur ton mois.`
+      : `${a.name} payée : sa cagnotte était vide, ${euro(r.overflow, true)} pris sur ton mois.`);
+  afterClassify(true);
+}
+function monthStrip(ym) {
+  const months = Array.from({ length: 12 }, (_, i) => M.addMonths(ym, i));
+  const list = M.activeAnnuals(ST);
+  const by = (m) => list.filter((a) => a.due === m);
+  const max = Math.max(1, ...months.map((m) => by(m).reduce((s, a) => s + a.cents, 0)));
+  return h('div', { class: 'strip', role: 'list', 'aria-label': 'Les 12 prochains mois' }, months.map((m) => {
+    const items = by(m);
+    const sum = items.reduce((s, a) => s + a.cents, 0);
+    return h('div', { class: 'mo' + (m === ym ? ' now' : ''), role: 'listitem', 'aria-label': `${M.monthName(m)} : ${sum ? euro(sum) : 'rien'}` },
+      h('span', { class: 'amtmini' }, sum ? euro(sum) : ''),
+      h('span', { class: 'col' }, h('span', { class: 'fill', style: `height:${sum ? Math.max(10, (sum / max) * 100) : 0}%` })),
+      h('span', { class: 'mname' }, M.monthName(m).slice(0, 3)));
+  }));
+}
+S.annuel = () => {
+  const ym = thisMonth();
+  const p = M.annualPlan(ST, ym, ST.plan.annual === undefined ? Infinity : ST.plan.annual);
+  const mo = ST.months[ym] || {};
+  const cap100 = ST.plan.annual || 0;
+  return [
+    h('header', { class: 'top' }, h('div', null, h('p', { class: 'date' }, 'Une fois par an'), h('h1', null, 'Dépenses annuelles'))),
+    h('p', { class: 'lead' }, rich('Assurance, taxe, abonnement à l’année : l’app les prépare un peu chaque mois, la plus proche d’abord. Plus de mauvaise surprise.')),
+    p.list.length ? [
+      h('section', { class: 'card hero-soft' },
+        h('p', { class: 'muted' }, mo.saved ? 'Ce mois-ci, tu as mis de côté pour elles' : 'Ce mois-ci, mets de côté pour elles'),
+        h('p', { class: 'big' }, euro(mo.saved ? (mo.savedParts || []).filter((x) => x.annual).reduce((s, x) => s + x.cents, 0) : p.total)),
+        p.parts.length && !mo.saved ? h('ul', { class: 'list' }, p.parts.map((x) => { const a = annualById(x.id); return item(a.name, dueText(a), euro(x.cents)); })) : null,
+        p.short.length && cap100 < p.need ? h('p', { class: 'small' }, `Ta répartition prévoit ${euro(cap100)} ; il en faudrait ${euro(p.need)}. Les plus urgentes passent d’abord.`) : null,
+        p.short.length && cap100 < p.need ? h('button', { class: 'secondary', onclick: () => go('repartition') }, 'Mettre à jour ma répartition') : null,
+        p.dueNow.length ? h('div', { class: 'msg warn' }, `Ce mois-ci : ${p.dueNow.map((a) => a.name).join(', ')}. Il manque ${euro(p.dueNowMissing)} dans ${p.dueNow.length > 1 ? 'leurs cagnottes' : 'sa cagnotte'} : ${(mo.annualReserve || 0) >= p.dueNowMissing ? 'c’est prévu dans ta répartition du mois.' : 'ce sera pris sur ton mois.'}`) : null,
+        h('p', { class: 'small' }, mo.saved ? 'C’est fait, bravo.' : 'Le virement se fait avec ton épargne du mois, dans l’onglet Épargne.')),
+      h('section', { class: 'card' }, h('div', { class: 'between' }, h('h3', null, 'Les 12 prochains mois'), h('span', { class: 'small' }, `${euro(p.yearTotal)} par an`)), monthStrip(ym)),
+      p.list.map((a) => h('button', { class: 'card annual', onclick: () => go('annuelEdit', { id: a.id }) },
+        h('div', { class: 'between' }, h('strong', null, a.name), h('span', { class: 'amt' }, euro(a.cents))),
+        h('div', { class: 'between' }, h('span', { class: 'small' }, dueText(a)), levelBadge(a.st.level)),
+        bar(a.saved || 0, a.cents, a.st.level === 'pret' || a.st.level === 'tranquille' ? 'acc' : C.LEVELS[a.st.level].kind),
+        h('span', { class: 'small' }, a.st.level === 'pret' ? `${euro(a.saved)} prêts : la cagnotte est pleine.` : `${euro(a.saved || 0)} prêts · ${a.st.monthsLeft > 0 ? euro(a.st.monthly) + ' par mois jusqu’à l’échéance' : 'il manque ' + euro(a.st.missing)}`))),
+    ] : h('section', { class: 'card center empty' },
+      h('div', { class: 'emoji', 'aria-hidden': 'true' }, icon('annuel', 40)),
+      h('h2', null, 'Aucune dépense annuelle pour l’instant'),
+      h('p', { class: 'muted' }, 'Pense aux factures qui t’ont déjà surprise : assurance, taxe foncière, contrôle technique, abonnement payé à l’année.')),
+    h('button', { onclick: () => go('annuelEdit', {}) }, '+ Ajouter une dépense annuelle'),
+  ];
+};
+S.annuelEdit = ({ id, name: preset }) => {
+  const a = annualById(id) || { name: preset || '', cents: 0, due: M.addMonths(thisMonth(), 3), repeat: 'annuel', saved: 0 };
+  let repeat = a.repeat || 'annuel';
+  const name = h('input', { id: 'an', value: a.name, placeholder: 'Assurance auto, taxe foncière…', maxlength: '40', autocomplete: 'off' });
+  const month = h('select', { id: 'am' }, Array.from({ length: 12 }, (_, i) => h('option', { value: String(i + 1) }, cap(M.monthName(`2000-${String(i + 1).padStart(2, '0')}`)))));
+  month.value = String(Number(a.due.slice(5, 7)));
+  const yearSel = h('select', { id: 'ay' }, [0, 1, 2].map((n) => { const y = Number(thisMonth().slice(0, 4)) + n; return h('option', { value: String(y) }, String(y)); }));
+  yearSel.value = a.due.slice(0, 4);
+  const yearBox = h('label', { hidden: repeat === 'annuel' }, 'Quelle année ?', yearSel);
+  const preview = h('p', { class: 'msg' });
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Fréquence' });
+  const drawSeg = () => seg.replaceChildren(...[['annuel', 'Chaque année'], ['une-fois', 'Une seule fois']].map(([k, l]) => h('button', { class: k === repeat ? 'on' : '', 'aria-pressed': String(k === repeat), onclick: () => { repeat = k; drawSeg(); yearBox.hidden = k === 'annuel'; upd(); } }, l)));
+  const dueOf = () => (repeat === 'annuel' ? M.nextDue(Number(month.value), thisMonth()) : `${yearSel.value}-${String(month.value).padStart(2, '0')}`);
+  const upd = () => {
+    const c = readAmount('aa'); const saved = readAmount('as') || 0;
+    if (!c) { preview.textContent = 'Indique le montant : l’app calcule combien mettre de côté chaque mois.'; preview.className = 'msg'; return; }
+    const s = M.annualStatus({ cents: c, saved, due: dueOf() }, thisMonth());
+    const L = C.LEVELS[s.level];
+    preview.className = 'msg ' + L.kind;
+    preview.textContent = s.level === 'pret' ? 'Déjà prête : rien à mettre de côté.' : s.monthsLeft > 0 ? `${L.name} : ${euro(s.monthly)} par mois pendant ${plural(s.monthsLeft, 'mois', 'mois')}, et elle sera prête en ${M.monthName(dueOf())}.` : `Elle tombe ce mois-ci : il manquera ${euro(s.missing)}.`;
+  };
+  const amt = amountInput('aa', a.cents); const sv = amountInput('as', a.saved);
+  for (const el of [amt, sv, month, yearSel]) { el.addEventListener('input', upd); el.addEventListener('change', upd); }
+  drawSeg();
+  setTimeout(upd, 0);
+  const ops = id ? OPS.filter((o) => o.kind === 'annuel' && o.annualId === id).sort((x, y) => y.date.localeCompare(x.date)) : [];
+  return [
+    backBar(prevLabel()),
+    ...title(id ? a.name : 'Nouvelle dépense annuelle', id ? null : 'Une facture qui revient chaque année, ou une grosse dépense prévue à une date.'),
+    !id ? h('div', { class: 'chips' }, C.ANNUAL_SUGGESTIONS.map((s) => h('button', { class: 'chip', onclick: () => { name.value = s; } }, s))) : null,
+    h('label', null, 'C’est quoi ?', name),
+    h('label', null, 'Combien (€) ?', amt),
+    seg,
+    h('label', null, repeat === 'annuel' ? 'Quel mois tombe-t-elle ?' : 'Quel mois ?', month),
+    yearBox,
+    h('label', null, h('span', null, rich('Déjà mis de côté pour elle (€), dans sa [cagnotte]')), sv),
+    preview,
+    h('button', { onclick: async () => {
+      const c = readAmount('aa');
+      if (!name.value.trim() || !c) return toast('Indique un nom et un montant.');
+      const isNew = !id;
+      Object.assign(a, { name: name.value.trim(), cents: c, due: dueOf(), repeat, saved: readAmount('as') || 0, active: true });
+      if (isNew) { a.id = 'a-' + uid().slice(0, 8); ST.annuals.push(a); }
+      ST.flags.annualIntro = true;
+      await saveState();
+      if (ST.profile.onboarded && ST.profile.salary && (ST.months[thisMonth()] || {}).validated) {
+        const r = await ask(isNew ? 'Ajoutée' : 'Modifiée', 'Pour qu’elle soit prise en compte dès ce mois-ci, on met à jour ta répartition ?',
+          [{ label: 'Oui, voir la répartition', value: true }, { label: 'Plus tard', value: false, kind: 'secondary' }]);
+        if (r) return replace('repartition');
+      } else toast(isNew ? 'Ajoutée.' : 'Modifiée.');
+      back();
+    } }, id ? 'Enregistrer' : 'Ajouter'),
+    id ? h('button', { class: 'secondary', onclick: async () => {
+      const op = { id: uid(), date: today(), cents: a.cents, sens: 'out', origin: 'manuel', createdAt: new Date().toISOString() };
+      const c = await askAmount('Combien as-tu payé ?', 'Le paiement sera noté aujourd’hui. Si elle arrive par Apple Pay, classe-la plutôt depuis « À classer ».', (a.cents / 100).toLocaleString('fr-FR'));
+      if (!c) return;
+      op.cents = c;
+      const r = M.payAnnual(a, op);
+      await saveOps([op]); await saveState();
+      toast(r.overflow > 0 ? `Payée : ${euro(r.overflow, true)} pris sur ton mois.` : 'Payée par sa cagnotte.');
+      render(true);
+    } }, 'Je l’ai payée') : null,
+    id ? h('button', { class: 'danger', onclick: async () => {
+      const r = await ask('Je n’ai plus cette dépense', a.saved ? `Les ${euro(a.saved)} de sa cagnotte iront dans ton coussin pour imprévus.` : 'Elle ne sera plus préparée.',
+        [{ label: 'La retirer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]);
+      if (!r) return;
+      M.env(ST, 'coussin').saved += a.saved || 0;
+      ST.annuals = ST.annuals.filter((x) => x.id !== id);
+      await saveState(); toast('Retirée.'); back();
+    } }, 'Je n’ai plus cette dépense') : null,
+    ops.length ? h('section', { class: 'card' }, h('h3', null, 'Déjà payée'), h('ul', { class: 'list' }, ops.map((o) => item(longDate(o.date), o.overflow ? `dont ${euro(o.overflow, true)} pris sur le mois` : 'payée par sa cagnotte', euro(o.cents, true), () => go('op', { id: o.id }))))) : null,
+  ];
+};
+/** Choisir à quelle dépense annuelle correspond un paiement. */
+S.annuelPick = ({ id }) => {
+  const op = OPS.find((o) => o.id === id);
+  if (!op) return S.classer({});
+  const list = M.annualsByUrgency(ST, op.date.slice(0, 7));
+  return [
+    backBar('Catégories'),
+    ...title('Quelle dépense annuelle ?', 'Elle sera payée par sa cagnotte, sans toucher à ton budget du mois.'),
+    h('section', { class: 'card center' }, h('p', { class: 'big' }, euro(Math.abs(op.cents), true)), h('p', { class: 'muted' }, longDate(op.date))),
+    list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map((a) => item(a.name, `${dueText(a)} · ${euro(a.saved || 0)} prêts`, euro(a.cents), () => payAnnualOp(op, annualById(a.id))))))
+      : h('p', { class: 'muted' }, 'Aucune dépense annuelle enregistrée.'),
+    h('button', { class: 'secondary', onclick: () => go('annuelEdit', { name: '' }) }, '+ En créer une'),
+  ];
+};
 
 boot();
