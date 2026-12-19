@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -220,6 +220,8 @@ async function applyRecurrents() {
   const now = new Date().toISOString();
   const list = due.map((d) => ({ ...d.op, createdAt: now }));
   for (const d of due) ST.recDone[d.key] = true;
+  // une facture variable ajoutée devient une vraie facture : la prévision des suivantes s'affine
+  for (const d of due) if (d.bill) { const a = annualById(d.bill.annualId); if (a) M.recordBill(a, d.bill, d.op.cents); }
   // un récurrent lié à un emprunt rembourse la dette
   for (const o of list) {
     const r = ST.recurrents.find((x) => x.id === o.recId);
@@ -440,7 +442,8 @@ function todos() {
     if (a.st.monthsLeft > 1 || a.st.level === 'pret' || snoozed('ann:' + a.id)) continue;
     const nb = a.st.nextBill;
     const when = nb ? `${nb.known ? 'Le' : 'Vers le'} ${new Date(nb.date + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}` : a.st.monthsLeft <= 0 ? 'Ce mois-ci' : `En ${M.monthName(a.due)}`;
-    t.push({ text: `${when} : ${a.name}, ${euro(a.cents)}. Sa cagnotte a ${euro(a.saved || 0)}${a.st.missing ? ` : il manque ${euro(a.st.missing)}` : ''}.`,
+    t.push({ text: a.repeat === 'variable' ? `${when} : ${a.name}, ${nb && nb.known ? '' : 'environ '}${euro(a.cents)}. Elle est comptée en entier dans ton Obligatoire de ${M.monthName(nb ? nb.date.slice(0, 7) : a.due)}, et ajoutée seule à tes paiements.`
+      : `${when} : ${a.name}, ${euro(a.cents)}. Sa cagnotte a ${euro(a.saved || 0)}${a.st.missing ? ` : il manque ${euro(a.st.missing)}` : ''}.`,
       btn: 'Voir', act: () => go('annuelEdit', { id: a.id }), alt: 'Compris', altAct: () => snooze('ann:' + a.id, 10) });
   }
   if (ST.profile.onboarded && !ST.flags.annualIntro && !(ST.annuals || []).length && !snoozed('annIntro')) {
@@ -542,10 +545,10 @@ S.home = () => {
       h('div', { class: 'between' }, h('h2', null, 'Où va ton salaire'), h('span', { class: 'go' }, 'Voir l’arbre ', icon('chev', 16))),
       sankey(tree, { compact: true })) : null,
     nextAnn ? h('button', { class: 'card annual', onclick: () => go('annuelEdit', { id: nextAnn.id }) },
-      h('div', { class: 'between' }, h('span', { class: 'kicker' }, 'Prochaine dépense annuelle'), levelBadge(nextAnn.st.level)),
-      h('div', { class: 'between' }, h('strong', null, nextAnn.name), h('span', { class: 'amt' }, euro(nextAnn.cents))),
-      bar(nextAnn.saved || 0, nextAnn.cents, 'acc'),
-      h('span', { class: 'small' }, `${dueText(nextAnn)} · ${euro(nextAnn.saved || 0)} prêts`)) : null,
+      h('div', { class: 'between' }, h('span', { class: 'kicker' }, nextAnn.repeat === 'variable' ? 'Prochaine facture' : 'Prochaine dépense annuelle'), levelBadge(nextAnn.st.level)),
+      h('div', { class: 'between' }, h('strong', null, nextAnn.name), h('span', { class: 'amt' }, (nextAnn.repeat === 'variable' && !(nextAnn.st.nextBill || {}).known ? '≈ ' : '') + euro(nextAnn.cents))),
+      nextAnn.repeat === 'variable' ? null : bar(nextAnn.saved || 0, nextAnn.cents, 'acc'),
+      h('span', { class: 'small' }, nextAnn.repeat === 'variable' && nextAnn.st.nextBill ? `${(nextAnn.st.nextBill.known ? 'Le ' : 'Vers le ') + frDate(nextAnn.st.nextBill.date)} · comptée en entier ce mois-là, ajoutée seule` : `${dueText(nextAnn)} · ${euro(nextAnn.saved || 0)} prêts`)) : null,
     tot.open.length ? h('button', { class: 'card pending', onclick: () => go('attente') },
       h('div', { class: 'between' }, h('span', { class: 'kicker' }, 'En attente'), icon('chev', 18)),
       h('span', null, [tot.owed ? 'On me doit ' + euro(tot.owed) : '', tot.owe ? 'je dois ' + euro(tot.owe) : ''].filter(Boolean).join(' · '))) : null,
@@ -618,7 +621,7 @@ S.classer = ({ id }) => {
       quick.map((cid) => { const c = M.catById(ST, cid); return h('button', { class: 'catbtn c-' + (c.color || 'grey'), onclick: () => classify(op, cid) }, c.name); }),
       h('button', { class: 'catbtn c-grey', onclick: () => go('autre', { id: op.id }) }, 'Autre')),
     h('div', { class: 'links' },
-      M.activeAnnuals(ST).length ? h('button', { class: 'link', onclick: () => go('annuelPick', { id: op.id }) }, 'C’est une de mes dépenses annuelles') : null,
+      M.activeAnnuals(ST).some((a) => a.repeat !== 'variable') ? h('button', { class: 'link', onclick: () => go('annuelPick', { id: op.id }) }, 'C’est une de mes dépenses annuelles') : null,
       op.cents > 0 && spendableEnvs().length ? h('button', { class: 'link', onclick: () => go('potPick', { id: op.id }) }, 'Je l’ai payé avec mon épargne (imprévu, voyage…)') : null,
       h('button', { class: 'link', onclick: () => go('avance', { id: op.id }) }, 'C’est une avance à me faire rembourser'),
       h('button', { class: 'link', onclick: () => markTransfer(op) }, 'C’est un virement entre mes comptes'),
@@ -893,28 +896,54 @@ S.op = ({ id }) => {
   ];
 };
 
-S.recurrents = () => [
-  backBar(prevLabel()),
-  ...title('Paiements récurrents', 'Loyer, abonnements, assurances : définis-les une fois, l’app les ajoute seule chaque mois, déjà classés.'),
-  ST.recurrents.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, ST.recurrents.map((r) =>
-    item(r.label + (r.active ? '' : ' (arrêté)'), `Le ${r.day} du mois · ${(M.catById(ST, r.cat) || {}).name || ''}`, euro(r.cents), () => go('recEdit', { id: r.id })))))
-    : h('p', { class: 'muted' }, 'Aucun pour l’instant.'),
-  h('button', { onclick: () => go('recEdit', {}) }, '+ Ajouter un paiement récurrent'),
-  h('p', { class: 'small' }, 'Les entrées d’argent (salaire, virements reçus) se saisissent toujours à la main.'),
-];
-S.recEdit = ({ id }) => {
-  const r = ST.recurrents.find((x) => x.id === id) || { label: '', cents: 0, day: 5, cat: 'loyer', active: true };
-  const lab = h('input', { id: 'rl', value: r.label, placeholder: 'Loyer, téléphone, salle de sport…', maxlength: '40' });
+/** Liste des sous-catégories rangées par famille. */
+function catSelect(id, value) {
+  const sel = h('select', { id }, Object.entries(C.FAMILIES).map(([fam, f]) => h('optgroup', { label: f.name }, ST.cats.filter((c) => c.fam === fam).map((c) => h('option', { value: c.id }, c.name)))));
+  sel.value = value;
+  return sel;
+}
+S.recurrents = () => {
+  const vars = M.activeAnnuals(ST).filter((a) => a.repeat === 'variable');
+  const byCat = ST.cats.filter((c) => ST.recurrents.some((r) => r.cat === c.id));
+  const orphan = ST.recurrents.filter((r) => !M.catById(ST, r.cat));
+  const recItem = (r) => item(r.label + (r.active ? '' : ' (arrêté)'), `Le ${r.day} du mois`, euro(r.cents), () => go('recEdit', { id: r.id }));
+  return [
+    backBar(prevLabel()),
+    ...title('Paiements récurrents', 'Loyer, forfait, box, abonnements : définis-les une fois, l’app les ajoute seule chaque mois, déjà rangés dans leur sous-catégorie.'),
+    byCat.length || orphan.length ? h('section', { class: 'card' },
+      byCat.map((c) => [h('p', { class: 'kicker grp' }, `${c.name} · ${C.FAMILIES[c.fam] ? C.FAMILIES[c.fam].name : ''}`), h('ul', { class: 'list' }, ST.recurrents.filter((r) => r.cat === c.id).map(recItem))]),
+      orphan.length ? [h('p', { class: 'kicker grp' }, 'Sans sous-catégorie'), h('ul', { class: 'list' }, orphan.map(recItem))] : null)
+      : h('p', { class: 'muted' }, 'Aucun pour l’instant.'),
+    h('button', { onclick: () => go('recEdit', {}) }, '+ Ajouter un paiement récurrent'),
+    h('section', { class: 'card' },
+      h('h3', null, 'Factures variables'),
+      h('p', { class: 'small' }, 'Gaz, électricité, eau : un montant différent à chaque facture. L’app prévoit chaque facture d’après tes 12 derniers mois et l’ajoute seule le jour du prélèvement, en entier, dans le bon mois.'),
+      vars.length ? h('ul', { class: 'list' }, vars.map((a) => {
+        const nb = M.predictBills(a, 1)[0];
+        return item(a.name, nb ? `${(M.catById(ST, M.billCat(ST, a)) || {}).name} · prochaine ${nb.known ? 'le' : 'vers le'} ${frDate(nb.date)}` : 'Ajoute ses factures', nb ? (nb.known ? '' : '≈ ') + euro(nb.cents) : '', () => go('annuelEdit', { id: a.id }));
+      })) : null,
+      h('button', { class: 'link', onclick: () => go('annuelEdit', { name: 'Gaz et électricité', variable: true }) }, '+ Ajouter une facture variable')),
+    h('p', { class: 'small' }, 'Les entrées d’argent (salaire, virements reçus) se saisissent toujours à la main.'),
+  ];
+};
+S.recEdit = ({ id, cat: catPreset }) => {
+  const r = ST.recurrents.find((x) => x.id === id) || { label: '', cents: 0, day: 5, cat: catPreset || 'loyer', active: true };
+  const oldCat = id ? r.cat : null;
+  const lab = h('input', { id: 'rl', value: r.label, placeholder: 'Loyer, forfait mobile, box, Netflix…', maxlength: '40' });
   const day = h('input', { id: 'rd', type: 'number', min: '1', max: '31', inputmode: 'numeric', value: String(r.day) });
-  const cat = h('select', { id: 'rc' }, ST.cats.filter(M.isSpendCat).map((c) => h('option', { value: c.id }, `${c.name} (${C.FAMILIES[c.fam].name.toLowerCase()})`)));
-  cat.value = r.cat;
+  const cat = catSelect('rc', r.cat);
+  // le nom suffit souvent à trouver la sous-catégorie (forfait → Forfait mobile, box → Box internet)
+  let touched = !!id || !!catPreset;
+  cat.addEventListener('change', () => { touched = true; });
+  lab.addEventListener('input', () => { if (touched) return; const g = M.guessCat(ST, lab.value); if (g) cat.value = g; });
   return [
     backBar(prevLabel()),
     ...title(id ? 'Modifier' : 'Nouveau paiement récurrent'),
     h('label', null, 'Nom', lab),
     h('label', null, 'Montant par mois (€)', amountInput('ra', r.cents)),
     h('label', null, 'Jour du mois', day),
-    h('label', null, 'Catégorie', cat),
+    h('label', null, 'Sous-catégorie', cat),
+    h('button', { class: 'link', onclick: () => go('catEdit', { fam: 'oblig' }) }, '+ Créer une nouvelle sous-catégorie'),
     h('button', { onclick: async () => {
       const cents = readAmount('ra');
       const d = Math.min(31, Math.max(1, Number(day.value) || 1));
@@ -922,9 +951,11 @@ S.recEdit = ({ id }) => {
       const isNew = !id;
       Object.assign(r, { label: lab.value.trim(), cents, day: d, cat: cat.value });
       if (isNew) { r.id = uid(); r.since = thisMonth(); ST.recurrents.push(r); }
-      // un récurrent obligatoire fixe le montant attendu de sa catégorie
+      // un récurrent fixe le montant attendu de sa sous-catégorie ; l'ancienne le perd s'il a changé de place
       const c = M.catById(ST, r.cat);
-      if (c && c.fam === 'oblig') c.quota = Math.max(c.quota || 0, M.recMonthly(ST, c.id));
+      if (c) c.quota = Math.max(c.quota || 0, M.recMonthly(ST, c.id));
+      const o = oldCat && oldCat !== r.cat ? M.catById(ST, oldCat) : null;
+      if (o) o.quota = Math.max(M.recMonthly(ST, o.id), (o.quota || 0) - cents);
       await saveState();
       await applyRecurrents();
       toast(isNew ? 'Ajouté. Il sera compté chaque mois.' : 'Modifié.');
@@ -987,7 +1018,7 @@ function famCard(fam, list, tot, ym, isNow, statusTxt) {
     bar(tot.spent, tot.quota, M.light(tot.spent, tot.quota) === 'ok' ? '' : M.light(tot.spent, tot.quota)),
     rows.map((c) => {
       // un paiement fixe payé pile au montant prévu, c'est normal : pas d'alerte
-      const fixed = M.recMonthly(ST, c.id);
+      const fixed = M.recMonthly(ST, c.id) + M.billQuota(ST, c.id, ym);
       const paid = fixed && c.quota && c.spent > 0 && c.spent <= c.quota;
       const lt = paid ? 'ok' : c.light;
       const txt = paid && c.spent === c.quota ? 'Payé ✓' : isNow && c.spent < c.quota && fixed > c.spent ? 'Paiement fixe pas encore passé' : statusTxt(c);
@@ -999,6 +1030,30 @@ function famCard(fam, list, tot, ym, isNow, statusTxt) {
     !rows.length
       ? h('p', { class: 'small' }, 'Aucun montant prévu.') : null,
     h('button', { class: 'link', onclick: () => go('catEdit', { fam }) }, `+ Ajouter une sous-catégorie ${fam === 'oblig' ? 'obligatoire' : 'de loisirs'}`));
+}
+/** Les paiements récurrents et factures variables d'une sous-catégorie, avec de quoi en relier un. */
+function recCard(catId) {
+  const recs = ST.recurrents.filter((r) => r.cat === catId);
+  const vars = M.activeAnnuals(ST).filter((a) => a.repeat === 'variable' && M.billCat(ST, a) === catId);
+  const others = ST.recurrents.filter((r) => r.cat !== catId);
+  return h('section', { class: 'card' },
+    h('h3', null, 'Paiements récurrents'),
+    recs.length || vars.length ? h('ul', { class: 'list' },
+      recs.map((r) => item(r.label + (r.active ? '' : ' (arrêté)'), `Le ${r.day} du mois`, euro(r.cents), () => go('recEdit', { id: r.id }))),
+      vars.map((a) => { const nb = M.predictBills(a, 1)[0]; return item(a.name, nb ? `Facture variable · prochaine vers le ${frDate(nb.date)}` : 'Facture variable', nb ? '≈ ' + euro(nb.cents) : '', () => go('annuelEdit', { id: a.id })); }))
+      : h('p', { class: 'small' }, 'Aucun paiement récurrent relié à cette sous-catégorie.'),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: () => go('recEdit', { cat: catId }) }, '+ Nouveau paiement récurrent ici'),
+      others.length ? h('button', { class: 'link', onclick: async () => {
+        const r = await ask('Relier un paiement récurrent', 'Il sera rangé ici à partir de maintenant.', [...others.map((x) => ({ label: `${x.label} · ${euro(x.cents)} (${(M.catById(ST, x.cat) || {}).name || 'sans sous-catégorie'})`, value: x.id, kind: 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
+        const x = r && ST.recurrents.find((y) => y.id === r);
+        if (!x) return;
+        const o = M.catById(ST, x.cat), c = M.catById(ST, catId);
+        x.cat = catId;
+        if (c) c.quota = Math.max(c.quota || 0, M.recMonthly(ST, c.id));
+        if (o) o.quota = Math.max(M.recMonthly(ST, o.id), (o.quota || 0) - x.cents);
+        await saveState(); toast(`${x.label} est maintenant dans ${c ? c.name : 'cette sous-catégorie'}.`); render(true);
+      } }, 'Relier un paiement récurrent existant') : null));
 }
 S.cat = ({ id, ym = thisMonth() }) => {
   const c = M.catById(ST, id);
@@ -1017,6 +1072,7 @@ S.cat = ({ id, ym = thisMonth() }) => {
       } }, 'Changer le montant par mois')),
     list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map((o) => item(longDate(o.date), o.note || null, euro(o.cents, true), () => go('op', { id: o.id })))))
       : h('p', { class: 'muted' }, 'Aucune dépense ce mois-ci.'),
+    c.fam === 'oblig' || ST.recurrents.some((r) => r.cat === id) ? recCard(id) : null,
     h('button', { class: 'link', onclick: () => go('catEdit', { id }) }, 'Renommer ou supprimer la catégorie'),
   ];
 };
@@ -1025,13 +1081,18 @@ S.cats = () => [
   ...title('Mes catégories', 'Trois familles. Dans chacune, ajoute ou supprime les sous-catégories qui te ressemblent.'),
   Object.entries(C.FAMILIES).map(([fam, f]) => h('section', { class: 'card' },
     h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor(fam)}` }), f.name), h('p', { class: 'small' }, f.help),
-    h('ul', { class: 'list' }, ST.cats.filter((c) => c.fam === fam).map((c) => item(c.name, M.recMonthly(ST, c.id) ? 'paiement fixe' : null, euro(c.quota || 0) + '/mois', () => go('catEdit', { id: c.id })))),
+    h('ul', { class: 'list' }, ST.cats.filter((c) => c.fam === fam).map((c) => item(c.name, recNames(c.id), euro(c.quota || 0) + '/mois', () => go('catEdit', { id: c.id })))),
     h('button', { class: 'link', onclick: () => go('catEdit', { fam }) }, '+ Ajouter une sous-catégorie'))),
   h('section', { class: 'card' },
     h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor('epargne')}` }), C.EPARGNE.name), h('p', { class: 'small' }, C.EPARGNE.help),
     h('ul', { class: 'list' }, ST.envelopes.filter((e) => e.kind !== 'impots').map((e) => item(e.name, envKindTxt(e), euro(e.saved || 0), () => go('env', { id: e.id })))),
     h('button', { class: 'link', onclick: () => go('potNew') }, '+ Ajouter une sous-catégorie d’épargne')),
 ];
+/** Les paiements récurrents reliés à une sous-catégorie, en une ligne. */
+const recNames = (catId) => {
+  const n = [...ST.recurrents.filter((r) => r.cat === catId && r.active).map((r) => r.label), ...M.activeAnnuals(ST).filter((a) => a.repeat === 'variable' && M.billCat(ST, a) === catId).map((a) => a.name + ' (variable)')];
+  return n.length ? '↻ ' + n.join(', ') : null;
+};
 const envKindTxt = (e) => (e.kind === 'pot' ? (e.monthly ? `${euro(e.monthly)} par mois` : 'pas de montant par mois') : e.kind === 'coussin' ? '3 mois d’obligatoire' : e.kind === 'invest' ? 'quand le coussin est plein' : e.kind === 'projet' ? 'projet daté' : null);
 S.catEdit = ({ id, fam: famPreset }) => {
   const c = M.catById(ST, id) || { name: '', fam: famPreset || 'loisirs', quota: 0, w: 0, color: C.COLORS[ST.cats.length % C.COLORS.length] };
@@ -1051,6 +1112,7 @@ S.catEdit = ({ id, fam: famPreset }) => {
       if (!id) { c.id = 'c-' + uid().slice(0, 8); ST.cats.push(c); }
       await saveState(); toast('Enregistré.'); back();
     } }, 'Enregistrer'),
+    id && M.isSpendCat(c) ? recCard(id) : null,
     id && id !== 'autre' ? h('button', { class: 'danger', onclick: async () => {
       if (!(await ask('Supprimer la catégorie ?', used ? `Ses ${used} paiements passeront dans « Autre ».` : null, [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
       const moved = OPS.filter((o) => o.cat === id).map((o) => ({ ...o, cat: 'autre' }));
@@ -1074,7 +1136,7 @@ S.repartition = () => {
   const tp = taxNow();
   const split = M.proposeSplit(ST, OPS, ym, tp.monthly);
   const lines = [
-    ['Obligatoire', split.oblig, 'loyer, énergie, courses, transport…'],
+    ['Obligatoire', split.oblig, split.billsTotal ? `dont ${split.bills.map((b) => `${b.a.name} ${euro(b.cents)}`).join(', ')} ce mois-ci` : 'loyer, énergie, courses, transport…'],
     ['Impôts', split.taxMonthly, 'le solde de septembre'],
     ['Dépenses annuelles', split.annual, split.annualDueNow ? 'dont ' + euro(split.annualDueNow) + ' à payer ce mois-ci' : 'assurance, taxe… préparées chaque mois'],
     ['Épargne', split.savings, 'coussin, imprévus, voyage, investir'],
@@ -2044,9 +2106,9 @@ S.annuel = () => {
   const cap100 = ST.plan.annual || 0;
   return [
     h('header', { class: 'top' }, h('div', null, h('p', { class: 'date' }, 'À prévoir'), h('h1', null, 'Dépenses annuelles'))),
-    h('p', { class: 'lead' }, rich('Assurance et taxe une fois par an, gaz et électricité tous les 2 mois : l’app prépare chaque facture à son montant, la plus proche d’abord. Plus de mauvaise surprise.')),
+    h('p', { class: 'lead' }, rich('Assurance et taxe une fois par an : l’app les prépare un peu chaque mois. Gaz et électricité : chaque facture est comptée en entier le mois où elle tombe.')),
     p.list.length ? [
-      h('section', { class: 'card hero-soft' },
+      p.list.every((a) => a.repeat === 'variable') ? null : h('section', { class: 'card hero-soft' },
         h('p', { class: 'muted' }, mo.saved ? 'Ce mois-ci, tu as mis de côté pour elles' : 'Ce mois-ci, mets de côté pour elles'),
         h('p', { class: 'big' }, euro(mo.saved ? (mo.savedParts || []).filter((x) => x.annual).reduce((s, x) => s + x.cents, 0) : p.total)),
         p.parts.length && !mo.saved ? h('ul', { class: 'list' }, p.parts.map((x) => { const a = annualById(x.id); return item(a.name, dueText(a), euro(x.cents)); })) : null,
@@ -2058,8 +2120,8 @@ S.annuel = () => {
       p.list.map((a) => h('button', { class: 'card annual', onclick: () => go('annuelEdit', { id: a.id }) },
         h('div', { class: 'between' }, h('strong', null, a.name), h('span', { class: 'amt' }, euro(a.cents))),
         h('div', { class: 'between' }, h('span', { class: 'small' }, dueText(a)), levelBadge(a.st.level)),
-        bar(a.saved || 0, a.cents, a.st.level === 'pret' || a.st.level === 'tranquille' ? 'acc' : C.LEVELS[a.st.level].kind),
-        h('span', { class: 'small' }, a.repeat === 'variable' ? `${a.st.nextBill && a.st.nextBill.known ? 'Prochaine facture' : 'Prévue'} : ${euro(a.st.next)} vers le ${frDate(a.st.nextBill ? a.st.nextBill.date : a.due + '-01')} · ${euro(a.saved || 0)} de côté · ${euro(a.st.monthly)} par mois jusqu’à elle` : a.st.level === 'pret' ? `${euro(a.saved)} prêts : la cagnotte est pleine.` : `${euro(a.saved || 0)} prêts · ${a.st.monthsLeft > 0 ? euro(a.st.monthly) + ' par mois jusqu’à l’échéance' : 'il manque ' + euro(a.st.missing)}`))),
+        a.repeat === 'variable' ? null : bar(a.saved || 0, a.cents, a.st.level === 'pret' || a.st.level === 'tranquille' ? 'acc' : C.LEVELS[a.st.level].kind),
+        h('span', { class: 'small' }, a.repeat === 'variable' ? `${a.st.nextBill && a.st.nextBill.known ? 'Prochaine facture' : 'Prévue'} : ${euro(a.st.next)} ${a.st.nextBill && a.st.nextBill.known ? 'le' : 'vers le'} ${frDate(a.st.nextBill ? a.st.nextBill.date : a.due + '-01')}. Comptée en entier ce mois-là, dans ${(M.catById(ST, M.billCat(ST, a)) || {}).name || 'Obligatoire'}.` : a.st.level === 'pret' ? `${euro(a.saved)} prêts : la cagnotte est pleine.` : `${euro(a.saved || 0)} prêts · ${a.st.monthsLeft > 0 ? euro(a.st.monthly) + ' par mois jusqu’à l’échéance' : 'il manque ' + euro(a.st.missing)}`))),
     ] : h('section', { class: 'card center empty' },
       h('div', { class: 'emoji', 'aria-hidden': 'true' }, icon('annuel', 40)),
       h('h2', null, 'Aucune dépense annuelle pour l’instant'),
@@ -2092,9 +2154,11 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       return { from, to, cents, billed, paid: billed ? billed <= td : true };
     }).filter((x) => x.from && x.to && x.to >= x.from && x.cents > 0);
   };
-  const varDraft = () => M.refreshVariable({ repeat: 'variable', bills: readBills(), fixed: readAmount('af') || 0, saved: readAmount('as') || 0, due: thisMonth(), cents: 0 });
+  const varDraft = () => M.refreshVariable({ repeat: 'variable', bills: readBills(), fixed: readAmount('af') || 0, saved: 0, due: thisMonth(), cents: 0 });
+  const billCatSel = catSelect('abc', M.billCat(ST, a.cat ? a : { cat: M.guessCat(ST, a.name || '') }));
   fixedIn.addEventListener('input', () => upd());
   const varBox = h('div', { class: 'varbox', hidden: repeat !== 'variable' },
+    h('label', null, 'Rangée dans', billCatSel),
     h('label', null, 'Part fixe ajoutée chaque mois (€)', fixedIn),
     h('p', { class: 'small' }, 'Par exemple l’électricité à 35 € par mois facturée avec le gaz. Mets 0 s’il n’y en a pas.'),
     h('p', { class: 'muted' }, 'Tes dernières factures, sans la part fixe. Les dates peuvent être irrégulières : l’app apprend le rythme. « Prélevée le » : la date où l’argent est parti, ou partira.'),
@@ -2113,9 +2177,10 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
   const preview = h('p', { class: 'msg' });
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Fréquence' });
   const drawSeg = () => seg.replaceChildren(...[['annuel', 'Chaque année'], ['une-fois', 'Une fois'], ['variable', 'Variable']].map(([k, l]) => h('button', { class: k === repeat ? 'on' : '', 'aria-pressed': String(k === repeat), onclick: () => {
-    repeat = k; drawSeg(); yearBox.hidden = k !== 'une-fois'; varBox.hidden = k !== 'variable'; fixedBox.hidden = k === 'variable'; segHelp.textContent = SEG_HELP[k]; upd();
+    repeat = k; drawSeg(); yearBox.hidden = k !== 'une-fois'; varBox.hidden = k !== 'variable'; fixedBox.hidden = k === 'variable'; savedBox().hidden = k === 'variable'; segHelp.textContent = SEG_HELP[k]; upd();
   } }, l)));
-  const SEG_HELP = { annuel: 'Même montant, même mois, chaque année.', 'une-fois': 'Une grosse dépense prévue à une date, une seule fois.', variable: 'Une facture qui revient souvent mais change de montant et de date : gaz, électricité, eau.' };
+  const savedBox = () => document.querySelector('.savedbox');
+  const SEG_HELP = { annuel: 'Même montant, même mois, chaque année.', 'une-fois': 'Une grosse dépense prévue à une date, une seule fois.', variable: 'Une facture qui revient souvent mais change de montant et de date : gaz, électricité, eau. Comptée le mois où elle tombe.' };
   const segHelp = h('p', { class: 'small' }, SEG_HELP[repeat]);
   const dueOf = () => (repeat === 'annuel' ? M.nextDue(Number(month.value), thisMonth()) : `${yearSel.value}-${String(month.value).padStart(2, '0')}`);
   const varPreview = h('div', { class: 'varprev' });
@@ -2128,8 +2193,8 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       const n = s.nextBill;
       const dd = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
       preview.className = 'msg ' + L.kind;
-      preview.textContent = n.known ? `Prochaine facture : ${euro(n.cents)}, prélevée le ${dd(n.date)}.` + (s.monthsLeft > 0 ? ` Mets ${euro(s.monthly)} de côté par mois d’ici là.` : '')
-        : `Prochaine facture : environ ${euro(n.cents)}, prélevée vers le ${dd(n.date)} (au plus tôt le ${dd(n.earliest)}).` + (s.monthsLeft > 0 ? ` Mets ${euro(s.monthly)} de côté par mois d’ici là.` : '');
+      preview.textContent = (n.known ? `Prochaine facture : ${euro(n.cents)}, prélevée le ${dd(n.date)}.` : `Prochaine facture : environ ${euro(n.cents)}, prélevée vers le ${dd(n.date)} (au plus tôt le ${dd(n.earliest)}).`)
+        + ` Elle sera comptée en entier dans ton budget de ${M.monthName(n.date.slice(0, 7))}, et ajoutée seule à tes paiements ce jour-là.`;
       const list = M.predictBills(v, 7);
       const max = Math.max(1, ...list.map((b) => b.cents));
       varPreview.replaceChildren(h('p', { class: 'small' }, 'Factures prévues : chacune à son montant, plus en hiver, moins en été'),
@@ -2162,14 +2227,17 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
     fixedBox,
     yearBox,
     varBox,
-    h('label', null, h('span', null, rich('Déjà mis de côté pour elle (€), dans sa [cagnotte]')), sv),
+    h('label', { class: 'savedbox', hidden: repeat === 'variable' }, h('span', null, rich('Déjà mis de côté pour elle (€), dans sa [cagnotte]')), sv),
     preview, varPreview,
     h('button', { onclick: async () => {
       const isNew = !id;
       if (repeat === 'variable') {
         const v = varDraft();
         if (!name.value.trim() || !v.bills.length) return toast('Indique un nom et au moins une facture, avec ses dates.');
-        Object.assign(a, v, { name: name.value.trim(), active: true });
+        Object.assign(a, v, { name: name.value.trim(), active: true, cat: billCatSel.value });
+        if (a.saved) { M.env(ST, 'coussin').saved += a.saved; }
+        a.saved = 0;
+        a.autoFrom = a.autoFrom || thisMonth();
       } else {
         const c = readAmount('aa');
         if (!name.value.trim() || !c) return toast('Indique un nom et un montant.');
@@ -2185,7 +2253,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       } else toast(isNew ? 'Ajoutée.' : 'Modifiée.');
       back();
     } }, id ? 'Enregistrer' : 'Ajouter'),
-    id ? h('button', { class: 'secondary', onclick: async () => {
+    id && a.repeat !== 'variable' ? h('button', { class: 'secondary', onclick: async () => {
       const op = { id: uid(), date: today(), cents: a.cents, sens: 'out', origin: 'manuel', createdAt: new Date().toISOString() };
       const c = await askAmount('Combien as-tu payé ?', 'Le paiement sera noté aujourd’hui. Si elle arrive par Apple Pay, classe-la plutôt depuis « À classer ».', (a.cents / 100).toLocaleString('fr-FR'));
       if (!c) return;
@@ -2210,7 +2278,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
 S.annuelPick = ({ id }) => {
   const op = OPS.find((o) => o.id === id);
   if (!op) return S.classer({});
-  const list = M.annualsByUrgency(ST, op.date.slice(0, 7));
+  const list = M.annualsByUrgency(ST, op.date.slice(0, 7)).filter((a) => a.repeat !== 'variable');
   return [
     backBar('Catégories'),
     ...title('Quelle dépense annuelle ?', 'Elle sera payée par sa cagnotte, sans toucher à ton budget du mois.'),

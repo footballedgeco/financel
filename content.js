@@ -229,6 +229,7 @@ export const LEVELS = {
   urgent: { name: 'Urgent', kind: 'bad', text: 'Elle arrive bientôt : on met plus de côté pour elle.' },
   rattraper: { name: 'À rattraper', kind: 'warn', text: 'Un peu de retard : un peu plus chaque mois pour la rattraper.' },
   tranquille: { name: 'Tranquille', kind: 'ok', text: 'À ce rythme, elle sera prête à temps.' },
+  facture: { name: 'Le mois venu', kind: 'ok', text: 'Comptée dans Obligatoire le mois où elle est prélevée, à son montant complet.' },
   pret: { name: 'Prête', kind: 'ok', text: 'La cagnotte est pleine. Plus rien à mettre de côté.' },
 };
 
