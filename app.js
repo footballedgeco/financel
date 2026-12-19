@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -442,14 +442,6 @@ function todos() {
   }
   const pend = M.unclassified(OPS);
   if (pend.length) t.push({ text: `${plural(pend.length, 'paiement attend', 'paiements attendent')} d’être classé${pend.length > 1 ? 's' : ''}.`, btn: pend.length > 1 ? 'Les classer' : 'Le classer', act: () => go('classer') });
-  for (const a of M.annualsByUrgency(ST, ym)) {
-    if (a.st.monthsLeft > 1 || a.st.level === 'pret' || snoozed('ann:' + a.id)) continue;
-    const nb = a.st.nextBill;
-    const when = nb ? `${nb.known ? 'Le' : 'Vers le'} ${new Date(nb.date + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}` : a.st.monthsLeft <= 0 ? 'Ce mois-ci' : `En ${M.monthName(a.due)}`;
-    t.push({ text: a.repeat === 'variable' ? `${when} : ${a.name}, ${nb && nb.known ? '' : 'environ '}${euro(a.cents)}. Elle est comptée en entier dans ton Obligatoire de ${M.monthName(nb ? nb.date.slice(0, 7) : a.due)}, et ajoutée seule à tes paiements.`
-      : `${when} : ${a.name}, ${euro(a.cents)}. Sa cagnotte a ${euro(a.saved || 0)}${a.st.missing ? ` : il manque ${euro(a.st.missing)}` : ''}.`,
-      btn: 'Voir', act: () => go('annuelEdit', { id: a.id }), alt: 'Compris', altAct: () => snooze('ann:' + a.id, 10) });
-  }
   if (ST.profile.onboarded && !ST.flags.annualIntro && !(ST.annuals || []).length && !snoozed('annIntro')) {
     t.push({ text: 'Nouveau : tes dépenses annuelles. Assurance, taxe, abonnement à l’année : ajoute-les, l’app les prépare chaque mois.',
       btn: 'Les ajouter', act: () => { nav.tab = 'annuel'; nav.stack = []; render(); }, alt: 'Plus tard', altAct: () => snooze('annIntro', 7) });
@@ -461,13 +453,6 @@ function todos() {
     t.push({ text: `Tes paiements récurrents de ${M.monthName(ym)} sont comptés : ${names}${recThisMonth.length > 3 ? '…' : ''}. Toujours les mêmes montants ?`,
       btn: 'Oui', act: async () => { ST.months[ym] = { ...mo, recChecked: true }; await saveState(); render(); },
       alt: 'Modifier', altAct: () => go('recurrents') });
-  }
-  const sum = summary();
-  const fix = M.overspendFix(sum);
-  if (fix && !snoozed('fix:' + fix.over.id)) {
-    if (fix.from) t.push({ text: `${fix.over.name} a dépassé de ${euro(fix.need)}. On les prend sur ${fix.from.name}, où il reste ${euro(fix.from.left)} ?`,
-      btn: 'Oui', act: () => moveQuota(fix.over.id, fix.from.id, fix.need), alt: 'Plus tard', altAct: () => snooze('fix:' + fix.over.id) });
-    else t.push({ text: `${fix.over.name} a dépassé de ${euro(fix.need)}. Ralentis sur cette catégorie jusqu’à la fin du mois.`, btn: 'Voir le budget', act: () => { nav.tab = 'budget'; nav.stack = []; render(); }, alt: 'Compris', altAct: () => snooze('fix:' + fix.over.id, 3) });
   }
   for (const d of M.debtReminders(ST, td)) {
     t.push({ text: `${d.who} te doit ${euro(M.debtLeft(d))} depuis ${M.daysBetween(d.createdAt.slice(0, 10), td)} jours. Pense à lui en parler.`,
@@ -505,6 +490,83 @@ async function moveQuota(toId, fromId, cents) {
   render();
 }
 
+/**
+ * Le tableau de bord : ce qui demande de l'attention maintenant ou bientôt, du plus urgent au moins urgent.
+ * Chaque alerte : {key, level:'bad'|'warn'|'info', title, text, btn, act}.
+ */
+function alerts() {
+  const out = [];
+  const ym = thisMonth(), td = today();
+  const sum = summary(ym);
+  const dd = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
+  const tabTo = (t) => () => { nav.tab = t; nav.stack = []; render(); };
+  if (sum.freeQuota > 0 && sum.reste < 0) out.push({ key: 'reste', level: 'bad', title: `Budget du mois dépassé de ${euro(-sum.reste)}`, text: 'Freine sur les loisirs jusqu’à la fin du mois, ou prends sur ton épargne Imprévus si c’en était un.', btn: 'Voir le budget', act: tabTo('budget') });
+  // 1. dépenses annuelles pas prêtes à temps
+  for (const a of M.annualsByUrgency(ST, ym)) {
+    if (a.repeat === 'variable' || !['maintenant', 'urgent', 'rattraper'].includes(a.st.level)) continue;
+    const when = a.st.monthsLeft <= 0 ? 'ce mois-ci' : `en ${M.monthName(a.due)}`;
+    out.push({ key: 'ann:' + a.id, level: a.st.level === 'rattraper' ? 'warn' : 'bad', title: `${a.name} : il manque ${euro(a.st.missing)}`,
+      text: a.st.monthsLeft > 0 ? `${euro(a.cents)} à payer ${when}. Mets ${euro(a.st.monthly)} de côté par mois pour être prête.` : `${euro(a.cents)} à payer ${when} : la cagnotte n’a que ${euro(a.saved || 0)}, le reste sera pris sur ton mois.`,
+      btn: 'Voir', act: () => go('annuelEdit', { id: a.id }) });
+  }
+  // 2. un mois à venir trop chargé (grosse facture de gaz, dépense annuelle pas prête)
+  for (const m of M.tightMonths(ST, OPS, td, taxNow().monthly)) {
+    const pot = ST.envelopes.find((e) => e.id === 'imprevus' && e.kind === 'pot');
+    out.push({ key: 'tight:' + m.ym, level: m.months <= 1 ? 'bad' : 'warn', title: `${cap(M.monthName(m.ym))} sera serré : il manquera ≈${euro(m.gap)}`,
+      text: `${m.causes.map((c) => `${c.label} ${c.approx ? '≈' : ''}${euro(c.cents)}${c.missing ? ' pas encore prêts' : ''}`).join(', ')} tombe${m.causes.length > 1 ? 'nt' : ''} ce mois-là. Mets ${euro(m.perMonth)} de côté ${m.months > 1 ? `par mois d’ici là` : 'ce mois-ci'}${pot ? ` dans « ${pot.name} »` : ''}, ou prévois de moins dépenser en loisirs.`,
+      btn: 'Voir les 12 prochains mois', act: tabTo('annuel') });
+  }
+  // 3. les sous-catégories qui s'emballent
+  const fix = M.overspendFix(sum);
+  for (const p of M.catPace(ST, OPS, td)) {
+    const c = p.cat;
+    if (p.why === 'over') {
+      const f = fix && fix.over.id === c.id && fix.from ? fix : null;
+      out.push({ key: 'cat:' + c.id, level: 'bad', title: `${c.name} : budget dépassé de ${euro(c.spent - c.quota)}`, text: f ? `On les prend sur ${f.from.name}, où il reste ${euro(f.from.left)} ?` : `${euro(c.spent)} dépensés pour ${euro(c.quota)} prévus.`,
+        btn: f ? `Oui, prendre sur ${f.from.name}` : 'Voir', act: f ? () => moveQuota(f.over.id, f.from.id, f.need) : () => go('cat', { id: c.id }) });
+    } else if (p.why === 'almost') out.push({ key: 'cat:' + c.id, level: 'warn', title: `${c.name} : ${p.pct} % du budget utilisé`, text: `Il reste ${euro(c.left)} jusqu’à la fin du mois.`, btn: 'Voir', act: () => go('cat', { id: c.id }) });
+    else if (p.why === 'fast') out.push({ key: 'cat:' + c.id, level: 'warn', title: `${c.name} : ça part vite`, text: `${p.pct} % du budget déjà utilisé, alors qu’on n’est qu’au ${dd(td)}. Il reste ${euro(c.left)}.`, btn: 'Voir', act: () => go('cat', { id: c.id }) });
+    else out.push({ key: 'cat:' + c.id, level: 'info', title: `${c.name} : beaucoup de paiements`, text: `${p.n} paiements ce mois-ci, d’habitude ${p.usual}. Pour l’instant ${euro(c.spent)} sur ${euro(c.quota)}.`, btn: 'Voir', act: () => go('cat', { id: c.id }) });
+  }
+  // 4. une grosse facture arrive bientôt
+  for (const u of M.upcoming(ST, OPS, td, 14)) {
+    if (u.kind === 'rec' || u.cents < 5000) continue;
+    const n = M.daysBetween(td, u.date);
+    out.push({ key: 'soon:' + u.label + u.date, level: 'info', title: u.monthOnly ? `${u.label} tombe en ${M.monthName(u.date.slice(0, 7))}` : `Facture dans ${plural(n, 'jour', 'jours')}`,
+      text: u.monthOnly ? `${euro(u.cents)}${u.missing ? `, il manque ${euro(u.missing)} dans sa cagnotte` : ', sa cagnotte est prête'}.` : `${u.label} : ${u.approx ? 'environ ' : ''}${euro(u.cents)} ${u.approx ? 'vers' : ''} le ${dd(u.date)}. Elle est déjà comptée dans ton budget de ${M.monthName(u.date.slice(0, 7))}.`,
+      btn: 'Voir', act: () => go('annuelEdit', { id: u.annual }) });
+  }
+  const rank = { bad: 0, warn: 1, info: 2 };
+  return out.filter((x) => !snoozed('al:' + x.key)).sort((a, b) => rank[a.level] - rank[b.level]);
+}
+let alertsOpen = false;
+function dashboard() {
+  const list = alerts();
+  const shown = alertsOpen ? list : list.slice(0, 3);
+  const dot = { bad: '!', warn: '!', info: 'i' };
+  return h('section', { class: 'card dash' },
+    h('div', { class: 'between' }, h('h2', null, 'Tableau de bord'), list.length ? h('span', { class: 'count' }, plural(list.length, 'point', 'points')) : null),
+    list.length ? h('ul', { class: 'alerts' }, shown.map((x) => h('li', { class: 'al ' + x.level },
+      h('span', { class: 'ad', 'aria-hidden': 'true' }, dot[x.level]),
+      h('div', null, h('p', { class: 'at' }, x.title), h('p', { class: 'ax' }, x.text),
+        h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px 14px' }, h('button', { class: 'link', onclick: x.act }, x.btn), h('button', { class: 'link muted', onclick: () => snooze('al:' + x.key, 7) }, 'Compris'))))))
+      : h('p', { class: 'ok-line' }, h('span', { class: 'dot ok' }, '✓'), 'Rien d’inquiétant : tes dépenses et tes prochaines factures sont sous contrôle.'),
+    list.length > 3 ? h('button', { class: 'link', onclick: () => { alertsOpen = !alertsOpen; render(true); } }, alertsOpen ? 'Voir moins' : `Voir les ${list.length} points`) : null);
+}
+function nextDays() {
+  const td = today();
+  const list = M.upcoming(ST, OPS, td, 30);
+  const total = list.reduce((t, u) => t + (u.kind === 'annual' ? (u.missing || 0) : u.cents), 0);
+  const short = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  return h('section', { class: 'card' },
+    h('div', { class: 'between' }, h('h2', null, 'Les 30 prochains jours'), list.length ? h('span', { class: 'amt' }, euro(total)) : null),
+    list.length ? h('ul', { class: 'list upc' }, list.slice(0, 8).map((u) => h('li', { class: 'item' },
+      h('span', { class: 'ud' }, u.monthOnly ? cap(M.monthName(u.date.slice(0, 7))).slice(0, 4) + '.' : short(u.date)),
+      h('span', { style: 'flex:1;min-width:0' }, u.label, h('span', { class: 'sub' }, u.kind === 'rec' ? 'paiement récurrent' : u.kind === 'bill' ? (u.approx ? 'facture prévue' : 'facture reçue') : u.missing ? `dépense annuelle · il manque ${euro(u.missing)}` : 'dépense annuelle · cagnotte prête')),
+      h('span', { class: 'amt' }, (u.approx ? '≈ ' : '') + euro(u.cents)))))
+      : h('p', { class: 'small' }, 'Aucun paiement prévu dans les 30 prochains jours.'),
+    list.length ? h('p', { class: 'small' }, 'Ces montants sont déjà réservés dans ton budget du mois où ils tombent.') : null);
+}
 S.home = () => {
   const ym = thisMonth();
   const sum = summary(ym);
@@ -516,7 +578,6 @@ S.home = () => {
     : sum.light === 'warn' ? `Attention : ${pctSpent} % dépensé`
       : `Dépassé de ${euro(-sum.reste)}`;
   const tree = treeNow();
-  const nextAnn = M.annualsByUrgency(ST, ym).filter((a) => a.st.level !== 'pret').sort((a, b) => a.due.localeCompare(b.due))[0];
   const tab = (id) => () => { nav.tab = id; nav.stack = []; render(); };
   const tile = (ic, label, onclick, attrs = {}) => h(attrs.for ? 'label' : 'button', { class: 'tile', onclick, ...attrs }, h('span', { class: 'ti' }, icon(ic, 22)), h('span', null, label));
   return [
@@ -533,6 +594,8 @@ S.home = () => {
       : h('section', { class: 'card' }, h('h2', null, 'Ton budget n’est pas encore prêt'),
         h('p', { class: 'muted' }, 'Indique ton salaire et valide ta répartition : l’app saura ce qu’il te reste chaque jour.'),
         h('button', { onclick: () => go(ST.profile.onboarded ? 'repartition' : 'onb') }, 'Préparer mon budget')),
+    ST.profile.onboarded ? dashboard() : null,
+    ST.profile.onboarded ? nextDays() : null,
     h('section', { class: 'todo' },
       h('div', { class: 'between' }, h('p', { class: 'kicker' }, 'À faire maintenant'), all.length > 1 ? h('span', { class: 'count' }, `1 sur ${all.length}`) : null),
       t ? [h('p', { class: 't' }, t.text),
@@ -548,11 +611,6 @@ S.home = () => {
     tree.salary > 0 && tree.parts.length ? h('section', { class: 'card tree-mini', onclick: () => go('arbre'), role: 'button', 'aria-label': 'Ouvrir l’arbre de ton argent' },
       h('div', { class: 'between' }, h('h2', null, 'Où va ton salaire'), h('span', { class: 'go' }, 'Voir l’arbre ', icon('chev', 16))),
       sankey(tree, { compact: true })) : null,
-    nextAnn ? h('button', { class: 'card annual', onclick: () => go('annuelEdit', { id: nextAnn.id }) },
-      h('div', { class: 'between' }, h('span', { class: 'kicker' }, nextAnn.repeat === 'variable' ? 'Prochaine facture' : 'Prochaine dépense annuelle'), levelBadge(nextAnn.st.level)),
-      h('div', { class: 'between' }, h('strong', null, nextAnn.name), h('span', { class: 'amt' }, (nextAnn.repeat === 'variable' && !(nextAnn.st.nextBill || {}).known ? '≈ ' : '') + euro(nextAnn.cents))),
-      nextAnn.repeat === 'variable' ? null : bar(nextAnn.saved || 0, nextAnn.cents, 'acc'),
-      h('span', { class: 'small' }, nextAnn.repeat === 'variable' && nextAnn.st.nextBill ? `${(nextAnn.st.nextBill.known ? 'Le ' : 'Vers le ') + frDate(nextAnn.st.nextBill.date)} · comptée en entier ce mois-là, ajoutée seule` : `${dueText(nextAnn)} · ${euro(nextAnn.saved || 0)} prêts`)) : null,
     tot.open.length ? h('button', { class: 'card pending', onclick: () => go('attente') },
       h('div', { class: 'between' }, h('span', { class: 'kicker' }, 'En attente'), icon('chev', 18)),
       h('span', null, [tot.owed ? 'On me doit ' + euro(tot.owed) : '', tot.owe ? 'je dois ' + euro(tot.owe) : ''].filter(Boolean).join(' · '))) : null,
