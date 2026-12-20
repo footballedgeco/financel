@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -533,7 +533,7 @@ function alerts() {
     if (u.kind === 'rec' || u.cents < 5000) continue;
     const n = M.daysBetween(td, u.date);
     out.push({ key: 'soon:' + u.label + u.date, level: 'info', title: u.monthOnly ? `${u.label} tombe en ${M.monthName(u.date.slice(0, 7))}` : `Facture dans ${plural(n, 'jour', 'jours')}`,
-      text: u.monthOnly ? `${euro(u.cents)}${u.missing ? `, il manque ${euro(u.missing)} dans sa cagnotte` : ', sa cagnotte est prête'}.` : `${u.label} : ${u.approx ? 'environ ' : ''}${euro(u.cents)} ${u.approx ? 'vers' : ''} le ${dd(u.date)}. Elle est déjà comptée dans ton budget de ${M.monthName(u.date.slice(0, 7))}.`,
+      text: u.monthOnly ? `${euro(u.cents)}${u.missing ? `, il manque ${euro(u.missing)} dans sa cagnotte` : ', sa cagnotte est prête'}.` : `${u.label} : ${u.approx ? 'environ ' : ''}${euro(u.cents)} ${u.approx ? 'vers' : ''} le ${dd(u.date)}. ${(() => { const a = annualById(u.annual); const r = a ? M.smoothReserve(a, u.date.slice(0, 7), { withPredicted: true }) + u.cents : 0; return a ? (r >= u.cents ? ` Ta réserve lissée la couvre (${euro(r)}).` : ` Ta réserve lissée n’aura que ${euro(Math.max(0, r))} : le compte avancera ${euro(u.cents - Math.max(0, r))}.`) : ''; })()}`,
       btn: 'Voir', act: () => go('annuelEdit', { id: u.annual }) });
   }
   const rank = { bad: 0, warn: 1, info: 2 };
@@ -562,10 +562,10 @@ function nextDays() {
     h('div', { class: 'between' }, h('h2', null, 'Les 30 prochains jours'), list.length ? h('span', { class: 'amt' }, euro(total)) : null),
     list.length ? h('ul', { class: 'list upc' }, list.slice(0, 8).map((u) => h('li', { class: 'item' },
       h('span', { class: 'ud' }, u.monthOnly ? cap(M.monthName(u.date.slice(0, 7))).slice(0, 4) + '.' : short(u.date)),
-      h('span', { style: 'flex:1;min-width:0' }, u.label, h('span', { class: 'sub' }, u.kind === 'rec' ? 'paiement récurrent' : u.kind === 'bill' ? (u.approx ? 'facture prévue' : 'facture reçue') : u.missing ? `dépense annuelle · il manque ${euro(u.missing)}` : 'dépense annuelle · cagnotte prête')),
+      h('span', { style: 'flex:1;min-width:0' }, u.label, h('span', { class: 'sub' }, u.kind === 'rec' ? 'paiement récurrent' : u.kind === 'bill' ? (u.approx ? 'facture prévue · payée par la réserve lissée' : 'facture reçue · payée par la réserve lissée') : u.missing ? `dépense annuelle · il manque ${euro(u.missing)}` : 'dépense annuelle · cagnotte prête')),
       h('span', { class: 'amt' }, (u.approx ? '≈ ' : '') + euro(u.cents)))))
       : h('p', { class: 'small' }, 'Aucun paiement prévu dans les 30 prochains jours.'),
-    list.length ? h('p', { class: 'small' }, 'Ces montants sont déjà réservés dans ton budget du mois où ils tombent.') : null);
+    list.length ? h('p', { class: 'small' }, 'Ces montants sont déjà prévus : dans ton budget du mois pour les paiements récurrents, dans leur réserve pour le gaz et les dépenses annuelles.') : null);
 }
 S.home = () => {
   const ym = thisMonth();
@@ -913,6 +913,7 @@ function catLabel(o) {
   if (o.kind === 'rembourse') return 'Remboursement reçu';
   if (o.kind === 'annuel') return 'Dépense annuelle · ' + ((annualById(o.annualId) || {}).name || '');
   if (o.kind === 'emprunt') return 'Argent emprunté';
+  if (o.kind === 'facture') return `${o.label || 'Facture'} · payée par la réserve lissée`;
   if (o.kind === 'epargne') return 'Payé avec l’épargne · ' + ((M.env(ST, o.envId) || {}).name || '');
   if (o.sens === 'in') return { salaire: 'Salaire', virement: 'Virement reçu', autre: 'Entrée d’argent' }[o.income] || 'Entrée d’argent';
   if (o.ignored) return 'Doublon écarté';
@@ -980,10 +981,10 @@ S.recurrents = () => {
     h('button', { onclick: () => go('recEdit', {}) }, '+ Ajouter un paiement récurrent'),
     h('section', { class: 'card' },
       h('h3', null, 'Factures variables'),
-      h('p', { class: 'small' }, 'Gaz, électricité, eau : un montant différent à chaque facture. L’app prévoit chaque facture d’après tes 12 derniers mois et l’ajoute seule le jour du prélèvement, en entier, dans le bon mois.'),
+      h('p', { class: 'small' }, 'Gaz, électricité, eau : un montant différent à chaque facture. L’app compte chaque mois la moyenne de tes 12 derniers mois, et ajoute seule la vraie facture le jour du prélèvement, payée par cette réserve.'),
       vars.length ? h('ul', { class: 'list' }, vars.map((a) => {
         const nb = M.predictBills(a, 1)[0];
-        return item(a.name, nb ? `${(M.catById(ST, M.billCat(ST, a)) || {}).name} · prochaine ${nb.known ? 'le' : 'vers le'} ${frDate(nb.date)}` : 'Ajoute ses factures', nb ? (nb.known ? '' : '≈ ') + euro(nb.cents) : '', () => go('annuelEdit', { id: a.id }));
+        return item(a.name, nb ? `Lissé : ${euro(M.smoothAvg(a, thisMonth()))}/mois · prochaine facture ${nb.known ? '' : '≈ '}${euro(nb.cents)} ${nb.known ? 'le' : 'vers le'} ${frDate(nb.date)}` : 'Ajoute ses factures', euro(M.smoothAvg(a, thisMonth())) + '/mois', () => go('annuelEdit', { id: a.id }));
       })) : null,
       h('button', { class: 'link', onclick: () => go('annuelEdit', { name: 'Gaz et électricité', variable: true }) }, '+ Ajouter une facture variable')),
     h('p', { class: 'small' }, 'Les entrées d’argent (salaire, virements reçus) se saisissent toujours à la main.'),
@@ -1102,8 +1103,10 @@ function famCard(fam, list, tot, ym, isNow, statusTxt) {
       // un paiement fixe payé pile au montant prévu, c'est normal : pas d'alerte
       const fixed = M.recMonthly(ST, c.id) + M.billQuota(ST, c.id, ym);
       const paid = fixed && c.quota && c.spent > 0 && c.spent <= c.quota;
-      const lt = paid ? 'ok' : c.light;
-      const rt = c.spent <= c.quota ? recTxt(c) : null;
+      const lt = paid || M.smoothQuota(ST, c.id, ym) ? 'ok' : c.light;
+      const sv = M.activeAnnuals(ST).filter((a) => a.repeat === 'variable' && M.billCat(ST, a) === c.id);
+      const rt = sv.length ? { t: sv.map((a) => `${a.name} lissé : ${euro(M.smoothAvg(a, ym))}/mois · réserve ${euro(M.smoothReserve(a, ym))}`).join(' · ') }
+        : c.spent <= c.quota ? recTxt(c) : null;
       const txt = rt ? rt.t : paid && c.spent === c.quota ? 'Payé ✓' : isNow && c.spent < c.quota && fixed > c.spent ? 'Paiement fixe pas encore passé' : statusTxt(c);
       return h('button', { class: 'budrow', onclick: () => go('cat', { id: c.id, ym }) },
         h('div', { class: 'between' }, h('span', null, c.name), h('span', { class: 'amt' }, `${euro(c.spent)} / ${euro(c.quota)}`)),
@@ -1219,7 +1222,7 @@ S.repartition = () => {
   const tp = taxNow();
   const split = M.proposeSplit(ST, OPS, ym, tp.monthly);
   const lines = [
-    ['Obligatoire', split.oblig, split.billsTotal ? `dont ${split.bills.map((b) => `${b.a.name} ${euro(b.cents)}`).join(', ')} ce mois-ci` : 'loyer, énergie, courses, transport…'],
+    ['Obligatoire', split.oblig, split.billsTotal ? `dont ${split.bills.map((b) => `${b.a.name} ${euro(b.cents)}`).join(', ')} (lissé sur 12 mois)` : 'loyer, énergie, courses, transport…'],
     ['Impôts', split.taxMonthly, 'le solde de septembre'],
     ['Dépenses annuelles', split.annual, split.annualDueNow ? 'dont ' + euro(split.annualDueNow) + ' à payer ce mois-ci' : 'assurance, taxe… préparées chaque mois'],
     ['Épargne', split.savings, 'coussin, imprévus, voyage, investir'],
@@ -2189,7 +2192,7 @@ S.annuel = () => {
   const cap100 = ST.plan.annual || 0;
   return [
     h('header', { class: 'top' }, h('div', null, h('p', { class: 'date' }, 'À prévoir'), h('h1', null, 'Dépenses annuelles'))),
-    h('p', { class: 'lead' }, rich('Assurance et taxe une fois par an : l’app les prépare un peu chaque mois. Gaz et électricité : chaque facture est comptée en entier le mois où elle tombe.')),
+    h('p', { class: 'lead' }, rich('Assurance et taxe une fois par an : l’app les prépare un peu chaque mois. Gaz et électricité : lissés, la moyenne de tes 12 derniers mois chaque mois.')),
     p.list.length ? [
       p.list.every((a) => a.repeat === 'variable') ? null : h('section', { class: 'card hero-soft' },
         h('p', { class: 'muted' }, mo.saved ? 'Ce mois-ci, tu as mis de côté pour elles' : 'Ce mois-ci, mets de côté pour elles'),
@@ -2204,7 +2207,7 @@ S.annuel = () => {
         h('div', { class: 'between' }, h('strong', null, a.name), h('span', { class: 'amt' }, euro(a.cents))),
         h('div', { class: 'between' }, h('span', { class: 'small' }, dueText(a)), levelBadge(a.st.level)),
         a.repeat === 'variable' ? null : bar(a.saved || 0, a.cents, a.st.level === 'pret' || a.st.level === 'tranquille' ? 'acc' : C.LEVELS[a.st.level].kind),
-        h('span', { class: 'small' }, a.repeat === 'variable' ? `${a.st.nextBill && a.st.nextBill.known ? 'Prochaine facture' : 'Prévue'} : ${euro(a.st.next)} ${a.st.nextBill && a.st.nextBill.known ? 'le' : 'vers le'} ${frDate(a.st.nextBill ? a.st.nextBill.date : a.due + '-01')}. Comptée en entier ce mois-là, dans ${(M.catById(ST, M.billCat(ST, a)) || {}).name || 'Obligatoire'}.` : a.st.level === 'pret' ? `${euro(a.saved)} prêts : la cagnotte est pleine.` : `${euro(a.saved || 0)} prêts · ${a.st.monthsLeft > 0 ? euro(a.st.monthly) + ' par mois jusqu’à l’échéance' : 'il manque ' + euro(a.st.missing)}`))),
+        h('span', { class: 'small' }, a.repeat === 'variable' ? `${a.st.nextBill && a.st.nextBill.known ? 'Prochaine facture' : 'Prévue'} : ${euro(a.st.next)} ${a.st.nextBill && a.st.nextBill.known ? 'le' : 'vers le'} ${frDate(a.st.nextBill ? a.st.nextBill.date : a.due + '-01')}. Lissée : ${euro(M.smoothAvg(a, thisMonth()))} par mois dans ${(M.catById(ST, M.billCat(ST, a)) || {}).name || 'Obligatoire'}, réserve ${euro(M.smoothReserve(a, thisMonth()))}.` : a.st.level === 'pret' ? `${euro(a.saved)} prêts : la cagnotte est pleine.` : `${euro(a.saved || 0)} prêts · ${a.st.monthsLeft > 0 ? euro(a.st.monthly) + ' par mois jusqu’à l’échéance' : 'il manque ' + euro(a.st.missing)}`))),
     ] : h('section', { class: 'card center empty' },
       h('div', { class: 'emoji', 'aria-hidden': 'true' }, icon('annuel', 40)),
       h('h2', null, 'Aucune dépense annuelle pour l’instant'),
@@ -2277,7 +2280,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       const dd = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
       preview.className = 'msg ' + L.kind;
       preview.textContent = (n.known ? `Prochaine facture : ${euro(n.cents)}, prélevée le ${dd(n.date)}.` : `Prochaine facture : environ ${euro(n.cents)}, prélevée vers le ${dd(n.date)} (au plus tôt le ${dd(n.earliest)}).`)
-        + ` Elle sera comptée en entier dans ton budget de ${M.monthName(n.date.slice(0, 7))}, et ajoutée seule à tes paiements ce jour-là.`;
+        + ` Lissé : ${euro(M.smoothAvg(v, thisMonth()))} par mois comptés dans ton budget chaque mois (moyenne des 12 derniers mois). La vraie facture sera ajoutée seule ce jour-là et payée par cette réserve.`;
       const list = M.predictBills(v, 7);
       const max = Math.max(1, ...list.map((b) => b.cents));
       varPreview.replaceChildren(h('p', { class: 'small' }, 'Factures prévues : chacune à son montant, plus en hiver, moins en été'),
@@ -2321,6 +2324,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
         if (a.saved) { M.env(ST, 'coussin').saved += a.saved; }
         a.saved = 0;
         a.autoFrom = a.autoFrom || thisMonth();
+        M.startSmooth(a, thisMonth());
       } else {
         const c = readAmount('aa');
         if (!name.value.trim() || !c) return toast('Indique un nom et un montant.');
