@@ -326,6 +326,23 @@ button.plain{background:transparent;color:var(--ink);padding:0;min-height:0;text
 .wchips{display:flex;flex-wrap:wrap;gap:5px;margin-top:3px}
 .wchip{font-size:12.5px;font-weight:600;border-radius:999px;padding:3px 9px;color:var(--ink);background:color-mix(in srgb,var(--c) 22%,transparent);border:1.5px solid var(--c)}
 .wchip.none{--c:var(--f-grey);border-style:dashed}
+/* 2.0 : redistribuer, catégories */
+.mvhead{display:flex;flex-direction:column;gap:10px}
+.mvbar{display:flex;height:16px;border-radius:8px;overflow:hidden;background:var(--soft);gap:2px}
+.mvbar>span{display:block;height:100%;min-width:4px;transition:width .2s}
+.mvbar>span.pl{background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.45) 0 4px,transparent 4px 8px)}
+.mvrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
+.card h3+.mvrow,.card>.mvrow:first-child{border-top:0}
+.mvname{flex:1;min-width:0;display:flex;flex-direction:column}
+.mvname .sub{font-size:13px;color:var(--muted)}
+.mvall{min-height:34px;padding:4px 10px;font-size:13px;width:auto;flex:0 0 auto}
+.mvbox{display:flex;align-items:center;gap:4px;flex:0 0 auto}
+.mvin{width:78px;min-height:40px;text-align:right;font-weight:700;font-size:17px;padding:6px 8px}
+.mvbox .eur{color:var(--muted);font-weight:600}
+.swpick{display:flex;flex-wrap:wrap;gap:10px}
+.swb{width:40px;height:40px;min-height:40px;border-radius:50%;padding:0;flex:0 0 auto}
+.swb.on{box-shadow:0 0 0 3px var(--card),0 0 0 5px var(--ink)}
+.annin .list{margin-top:4px}
 </style>
 </head>
 <body>
