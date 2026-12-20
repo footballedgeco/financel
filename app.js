@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -399,7 +399,9 @@ function render(keepScroll) {
   if (!ST) return;
   const y = window.scrollY;
   const cur = current();
+  if (cur.name !== 'home') homeEdit = false;
   const nodes = S[cur.name](cur.params || {});
+  $('app').classList.toggle('reordering', homeEdit);
   $('app').replaceChildren(...nodes.flat(Infinity).filter(Boolean));
   const root = !nav.stack.length;
   $('tabs').hidden = !root;
@@ -567,53 +569,255 @@ function nextDays() {
       : h('p', { class: 'small' }, 'Aucun paiement prévu dans les 30 prochains jours.'),
     list.length ? h('p', { class: 'small' }, 'Ces montants sont déjà prévus : dans ton budget du mois pour les paiements récurrents, dans leur réserve pour le gaz et les dépenses annuelles.') : null);
 }
-S.home = () => {
+// ---------- « Il te reste » : le salaire du mois, ce qui est parti, ce qui doit encore partir ----------
+function flowNow(ym = thisMonth()) { return M.monthFlow(ST, OPS, ym, today(), taxNow().monthly); }
+/** Mettre de côté ce qui reste d'un mois (le mois se termine à zéro). */
+async function saveLeftover(ym, cents) {
+  const envs = ST.envelopes.filter((e) => e.kind !== 'impots');
+  const id = await ask(`Mettre ${euro(cents)} de côté`, `C’est ce qui reste de ${M.monthName(ym)}. Vire-le vers ton livret, puis choisis l’enveloppe qui le reçoit.`,
+    [...envs.map((e) => ({ label: e.name, value: e.id, kind: e.id === 'coussin' ? undefined : 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
+  const e = id && M.env(ST, id);
+  if (!e) return;
+  e.saved = (e.saved || 0) + cents;
+  const mo = ST.months[ym] = ST.months[ym] || {};
+  mo.extraSaved = (mo.extraSaved || 0) + cents;
+  if (ym < thisMonth()) mo.closed = true;
+  await saveState(); toast(`${euro(cents)} ajoutés à « ${e.name} ».`); render(true);
+}
+function resteBlock() {
   const ym = thisMonth();
-  const sum = summary(ym);
+  const f = flowNow(ym);
+  if (!ST.profile.salary && !f.fromIncome) {
+    return h('section', { class: 'card' }, h('h2', null, 'Ton budget n’est pas encore prêt'),
+      h('p', { class: 'muted' }, 'Indique ton salaire et valide ta répartition : l’app saura ce qu’il te reste chaque jour.'),
+      h('button', { onclick: () => go(ST.profile.onboarded ? 'repartition' : 'onb') }, 'Préparer mon budget'));
+  }
+  const light = f.free < 0 ? 'bad' : f.perDay < 500 && f.daysLeft > 3 ? 'warn' : 'ok';
+  const dd = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  // le mois dernier s'est terminé avec un reste ? on le met de côté pour repartir de zéro
+  const prev = M.addMonths(ym, -1);
+  const pm = ST.months[prev] || {};
+  const pf = pm.validated && !pm.closed ? M.monthFlow(ST, OPS, prev, today(), taxNow().monthly) : null;
+  const endSoon = f.daysLeft <= 3 && f.free > 0;
+  const line = (l, v, cls = '') => h('div', { class: 'fl ' + cls }, h('span', null, l), h('span', { class: 'amt' }, v));
+  return h('section', { class: 'hero flow ' + light },
+    h('div', { onclick: () => explainFlow(f), role: 'button', 'aria-label': 'Comment est calculé ce montant' },
+      h('p', { class: 'hk' }, 'Il te reste pour finir le mois'),
+      h('p', { class: 'huge' }, euro(f.reste)),
+      h('div', { class: 'hbar' }, h('span', { style: `width:${f.pct}%` })),
+      h('div', { class: 'between' }, h('span', { class: 'hs' }, h('span', { class: 'light' }), `${euro(f.spent + f.setAside)} partis sur ${euro(f.base)}`),
+        h('span', { class: 'hs' }, plural(f.daysLeft, 'jour', 'jours')))),
+    h('div', { class: 'fbox' },
+      f.toGo.length ? [h('p', { class: 'fk' }, 'Doit encore partir ce mois-ci'),
+        f.toGo.map((x) => line(`${x.label}${x.date ? ' · ' + dd(x.date) : ''}`, '− ' + euro(x.cents)))] : null,
+      line('Libre pour le quotidien', euro(f.free), 'strong'),
+      f.free > 0 ? h('p', { class: 'fs' }, `Courses, sorties, imprévus : ≈ ${euro(f.perDay)} par jour jusqu’à la fin du mois.`)
+        : h('p', { class: 'fs' }, `Ce qui doit encore partir dépasse ce qui reste de ${euro(-f.free)}. Freine jusqu’à la fin du mois.`)),
+    endSoon ? h('button', { class: 'hbtn', onclick: () => saveLeftover(ym, f.free) }, `Fin du mois : mettre les ${euro(f.free)} restants de côté`) : null,
+    pf && pf.reste > 0 ? h('div', { class: 'fbox' }, h('p', { class: 'fs' }, `${cap(M.monthName(prev))} s’est terminé avec ${euro(pf.reste)} en trop.`),
+      h('div', { class: 'row', style: 'flex-wrap:wrap' }, h('button', { class: 'hbtn', onclick: () => saveLeftover(prev, pf.reste) }, 'Les mettre de côté'),
+        h('button', { class: 'link light-link', onclick: async () => { ST.months[prev] = { ...pm, closed: true }; await saveState(); render(true); } }, 'Ils ne sont plus là'))) : null);
+}
+function explainFlow(f) {
+  const line = (l, v, sub) => h('li', { class: 'item' }, h('span', { style: 'flex:1' }, l, sub ? h('span', { class: 'sub' }, sub) : null), h('span', { class: 'amt' }, v));
+  sheet([
+    h('h2', null, 'Comment c’est calculé'),
+    h('p', { class: 'muted' }, 'Chaque mois repart de ton salaire. Ce qui reste à la fin va dans ton épargne : le mois se termine à zéro.'),
+    h('ul', { class: 'list' },
+      line(f.fromIncome ? 'Entrées d’argent du mois' : 'Ton salaire', euro(f.base), f.fromIncome ? null : 'pas encore reçu : on compte ton salaire habituel'),
+      line('Déjà dépensé', '− ' + euro(f.spent), 'paiements classés : courses, loyer, sorties…'),
+      f.savedOut ? line('Mis de côté', '− ' + euro(f.savedOut), 'épargne du mois virée') : null,
+      f.smooth ? line('Réserve du gaz', '− ' + euro(f.smooth), 'la part lissée du mois') : null,
+      line('Il te reste', euro(f.reste)),
+      f.toGo.map((x) => line(x.label, '− ' + euro(x.cents), x.kind === 'save' ? 'à virer vers ton livret' : 'paiement fixe pas encore passé')),
+      line('Libre pour le quotidien', euro(f.free))),
+    h('button', { onclick: () => { closeOverlay(); nav.tab = 'budget'; nav.stack = []; render(); } }, 'Voir le budget détaillé'),
+    h('button', { class: 'link', onclick: () => closeOverlay() }, 'Fermer'),
+  ]);
+}
+
+// ---------- livrets : le solde de la banque, et à quoi sert chaque euro ----------
+const SLICE = ['--f-accent', '--f-lilac', '--f-sky', '--f-mint', '--f-sand', '--f-peach', '--f-rose'];
+/** Camembert (anneau) d'un livret : les enveloppes, puis ce qui n'est pas rangé (gris) ; ce qui manque en rouge. */
+function donut(v, size = 92) {
+  const r = 15.9155, total = Math.max(v.balance, v.assigned, 1);
+  const segs = v.slices.map((x, i) => ({ c: x.cents, col: `var(${SLICE[i % SLICE.length]})` }));
+  if (v.gap > 0) segs.push({ c: v.gap, col: 'var(--line)' });
+  let off = 0;
+  const arcs = segs.map((s) => { const p = (s.c / total) * 100; const el = `<circle r="${r}" cx="21" cy="21" fill="none" stroke="${s.col}" stroke-width="6" stroke-dasharray="${p} ${100 - p}" stroke-dashoffset="${25 - off}"/>`; off += p; return el; }).join('');
+  const box = h('span', { class: 'donut', style: `width:${size}px;height:${size}px`, 'aria-hidden': 'true' });
+  box.innerHTML = `<svg viewBox="0 0 42 42" width="${size}" height="${size}"><circle r="${r}" cx="21" cy="21" fill="none" stroke="var(--soft)" stroke-width="6"/>${arcs}${v.gap < -99 ? `<circle r="${r + 4.2}" cx="21" cy="21" fill="none" stroke="var(--bad)" stroke-width="1.4" stroke-dasharray="3 2"/>` : ''}</svg>`;
+  return box;
+}
+const sliceCol = (i) => `var(${SLICE[i % SLICE.length]})`;
+function accStatus(v) {
+  if (v.status === 'ok') return h('p', { class: 'acst ok' }, '✓ Ça colle : chaque euro de ce livret a un but.');
+  if (v.status === 'libre') return h('p', { class: 'acst warn' }, `${euro(v.gap)} sur ce livret ne sont rangés dans aucune enveloppe.`);
+  return h('p', { class: 'acst bad' }, `L’app compte ${euro(-v.gap)} de plus que ce qu’il y a sur ce livret.`);
+}
+function livretsBlock() {
+  const accs = ST.accounts || [];
+  if (!accs.length) {
+    return h('section', { class: 'card livrets' }, h('h2', null, 'Mes livrets'),
+      h('p', { class: 'muted' }, 'Note le solde de tes livrets (Livret A, Livret Jeune…). L’app te montre à quoi sert chaque euro, et vérifie que ses comptes collent avec ta banque.'),
+      h('button', { class: 'secondary', onclick: () => go('livretNew') }, '+ Ajouter un livret'));
+  }
+  const views = accs.map((a) => M.accountView(ST, a));
+  const unplaced = M.unplacedSavings(ST);
+  const total = views.reduce((t, v) => t + v.balance, 0);
+  const stale = accs.filter((a) => !a.notedAt || M.daysBetween(a.notedAt, today()) > 30);
+  return h('section', { class: 'card livrets' },
+    h('div', { class: 'between' }, h('h2', null, 'Mes livrets'), h('span', { class: 'amt' }, euro(total))),
+    views.map((v) => h('button', { class: 'accrow', onclick: () => go('livret', { id: v.acc.id }) },
+      donut(v, 76),
+      h('span', { class: 'acc-txt' },
+        h('span', { class: 'between' }, h('strong', null, v.acc.name), h('span', { class: 'amt' }, euro(v.balance))),
+        h('span', { class: 'acc-leg' }, v.slices.slice(0, 4).map((x, i) => h('span', null, h('i', { style: `background:${sliceCol(i)}` }), `${shortName(x.label, 16)} ${Math.round((x.cents / Math.max(1, v.balance)) * 100)} %`)),
+          v.gap > 99 ? h('span', null, h('i', { style: 'background:var(--line)' }), `pas rangé ${Math.round((v.gap / Math.max(1, v.balance)) * 100)} %`) : null),
+        accStatus(v)),
+      icon('chev', 18))),
+    unplaced.length ? h('p', { class: 'small' }, `Épargne pas encore rangée dans un livret : ${unplaced.map((x) => `${x.label} ${euro(x.cents)}`).join(', ')}. Touche un livret pour l’y ranger.`) : null,
+    stale.length ? h('p', { class: 'small warn-txt' }, `Solde à mettre à jour : ${stale.map((a) => a.name).join(', ')} (noté il y a plus d’un mois).`) : null,
+    h('button', { class: 'link', onclick: () => go('livretNew') }, '+ Ajouter un livret'));
+}
+
+// ---------- accueil : blocs qu'on range soi-même (appui long, puis glisser) ----------
+const HOME_BLOCKS = ['reste', 'dash', 'next', 'livrets', 'todo', 'tiles', 'tree', 'pending'];
+const HOME_NAMES = { reste: 'Il te reste', dash: 'Tableau de bord', next: 'Les 30 prochains jours', livrets: 'Mes livrets', todo: 'À faire maintenant', tiles: 'Raccourcis', tree: 'Où va ton salaire', pending: 'En attente' };
+let homeEdit = false;
+function homeOrder() {
+  const saved = (ST.homeOrder || []).filter((id) => HOME_BLOCKS.includes(id));
+  return [...saved, ...HOME_BLOCKS.filter((id) => !saved.includes(id))];
+}
+async function saveHomeOrder(list) { ST.homeOrder = list; await saveState(); }
+function homeBlocks() {
   const all = todos();
   const t = all[0];
   const tot = M.debtTotals(ST);
-  const pctSpent = sum.freeQuota ? Math.min(100, Math.round((sum.freeSpent / sum.freeQuota) * 100)) : 0;
-  const lightTxt = sum.light === 'ok' ? `Tout va bien · ${plural(sum.daysLeft, 'jour restant', 'jours restants')}`
-    : sum.light === 'warn' ? `Attention : ${pctSpent} % dépensé`
-      : `Dépassé de ${euro(-sum.reste)}`;
   const tree = treeNow();
-  const tab = (id) => () => { nav.tab = id; nav.stack = []; render(); };
   const tile = (ic, label, onclick, attrs = {}) => h(attrs.for ? 'label' : 'button', { class: 'tile', onclick, ...attrs }, h('span', { class: 'ti' }, icon(ic, 22)), h('span', null, label));
-  return [
-    h('header', { class: 'top' },
-      h('div', null, h('p', { class: 'date' }, longDate(today())), h('h1', null, 'Aujourd’hui')),
-      h('button', { class: 'icon', 'aria-label': 'Réglages', onclick: () => go('reglages') }, icon('gear', 22))),
-    sum.freeQuota > 0
-      ? h('section', { class: 'hero ' + sum.light, onclick: tab('budget'), role: 'button', 'aria-label': 'Voir le budget du mois' },
-        h('p', { class: 'hk' }, 'Il te reste pour finir le mois'),
-        h('p', { class: 'huge' }, euro(Math.max(0, sum.reste))),
-        h('div', { class: 'hbar' }, h('span', { style: `width:${pctSpent}%` })),
-        h('div', { class: 'between' }, h('span', { class: 'hs' }, h('span', { class: 'light' }), lightTxt),
-          sum.reste > 0 ? h('span', { class: 'hs' }, `≈ ${euro(sum.perDay)} / jour`) : null))
-      : h('section', { class: 'card' }, h('h2', null, 'Ton budget n’est pas encore prêt'),
-        h('p', { class: 'muted' }, 'Indique ton salaire et valide ta répartition : l’app saura ce qu’il te reste chaque jour.'),
-        h('button', { onclick: () => go(ST.profile.onboarded ? 'repartition' : 'onb') }, 'Préparer mon budget')),
-    ST.profile.onboarded ? dashboard() : null,
-    ST.profile.onboarded ? nextDays() : null,
-    h('section', { class: 'todo' },
+  const B = {
+    reste: () => resteBlock(),
+    dash: () => (ST.profile.onboarded ? dashboard() : null),
+    next: () => (ST.profile.onboarded ? nextDays() : null),
+    livrets: () => (ST.profile.onboarded ? livretsBlock() : null),
+    todo: () => h('section', { class: 'todo' },
       h('div', { class: 'between' }, h('p', { class: 'kicker' }, 'À faire maintenant'), all.length > 1 ? h('span', { class: 'count' }, `1 sur ${all.length}`) : null),
       t ? [h('p', { class: 't' }, t.text),
         h('div', { class: 'row', style: 'flex-wrap:wrap' },
           h('button', { class: 'strong inline', onclick: t.act }, t.btn),
           t.alt ? h('button', { class: 'link', onclick: t.altAct }, t.alt) : null)]
         : h('p', { class: 't' }, 'Rien pour l’instant. Profite de ta journée !')),
-    h('div', { class: 'tiles' },
+    tiles: () => h('div', { class: 'tiles' },
       tile('apple', 'Récupérer Apple Pay', null, { for: 'import-file', role: 'button' }),
       tile('minus', 'Dépense à la main', () => go('ajout', { sens: 'out' })),
       tile('inflow', 'Entrée d’argent', () => go('ajout', { sens: 'in' })),
       tile('list', 'Mes paiements', () => go('paiements'))),
-    tree.salary > 0 && tree.parts.length ? h('section', { class: 'card tree-mini', onclick: () => go('arbre'), role: 'button', 'aria-label': 'Ouvrir l’arbre de ton argent' },
+    tree: () => (tree.salary > 0 && tree.parts.length ? h('section', { class: 'card tree-mini', onclick: () => go('arbre'), role: 'button', 'aria-label': 'Ouvrir l’arbre de ton argent' },
       h('div', { class: 'between' }, h('h2', null, 'Où va ton salaire'), h('span', { class: 'go' }, 'Voir l’arbre ', icon('chev', 16))),
-      sankey(tree, { compact: true })) : null,
-    tot.open.length ? h('button', { class: 'card pending', onclick: () => go('attente') },
+      sankey(tree, { compact: true })) : null),
+    pending: () => (tot.open.length ? h('button', { class: 'card pending', onclick: () => go('attente') },
       h('div', { class: 'between' }, h('span', { class: 'kicker' }, 'En attente'), icon('chev', 18)),
-      h('span', null, [tot.owed ? 'On me doit ' + euro(tot.owed) : '', tot.owe ? 'je dois ' + euro(tot.owe) : ''].filter(Boolean).join(' · '))) : null,
+      h('span', null, [tot.owed ? 'On me doit ' + euro(tot.owed) : '', tot.owe ? 'je dois ' + euro(tot.owe) : ''].filter(Boolean).join(' · '))) : null),
+  };
+  const order = homeOrder();
+  return order.map((id) => {
+    let el = B[id]();
+    if (!el) return null;
+    // en mode « ranger », chaque carte devient une ligne compacte : plus facile à glisser sur un téléphone
+    if (homeEdit) el = h('section', { class: 'card hcompact' }, h('strong', null, HOME_NAMES[id]));
+    el.classList.add('hblock');
+    el.dataset.block = id;
+    if (homeEdit) {
+      const mv = async (d) => { const o = homeOrder(); const i = o.indexOf(id); const j = i + d; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; await saveHomeOrder(o); render(true); };
+      el.append(h('span', { class: 'hb-tools' }, h('span', { class: 'hb-grip', 'aria-hidden': 'true' }, '≡'),
+        h('button', { class: 'hb-mv', 'aria-label': `Monter « ${HOME_NAMES[id]} »`, onclick: () => mv(-1) }, '↑'),
+        h('button', { class: 'hb-mv', 'aria-label': `Descendre « ${HOME_NAMES[id]} »`, onclick: () => mv(1) }, '↓')));
+    }
+    return el;
+  });
+}
+/** Appui long sur un bloc : on passe en mode « ranger », puis chaque bloc se glisse au doigt. */
+function homeGestures(root) {
+  let timer = null, start = null;
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  root.addEventListener('pointerdown', (e) => {
+    if (homeEdit || current().name !== 'home') return;
+    const blk = e.target.closest('.hblock');
+    if (!blk) return;
+    start = { x: e.clientX, y: e.clientY };
+    timer = setTimeout(() => { timer = null; homeEdit = true; if (navigator.vibrate) navigator.vibrate(12); render(true); }, 550);
+  });
+  root.addEventListener('pointermove', (e) => { if (timer && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancel(); });
+  for (const ev of ['pointerup', 'pointercancel', 'scroll']) root.addEventListener(ev, cancel, true);
+  window.addEventListener('scroll', cancel, { passive: true });
+  root.addEventListener('contextmenu', (e) => { if (current().name === 'home') e.preventDefault(); });
+  // en mode « ranger » : les blocs ne s'ouvrent plus, ils se déplacent
+  root.addEventListener('click', (e) => {
+    if (!homeEdit || current().name !== 'home') return;
+    if (e.target.closest('.hb-mv,.hb-done')) return;
+    if (e.target.closest('.hblock')) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  let drag = null;
+  root.addEventListener('pointerdown', (e) => {
+    if (!homeEdit || current().name !== 'home' || e.target.closest('.hb-mv,.hb-done')) return;
+    const el = e.target.closest('.hblock');
+    if (!el) return;
+    e.preventDefault();
+    drag = { el, y0: e.clientY, id: e.pointerId };
+    el.setPointerCapture(e.pointerId);
+    el.classList.add('dragging');
+  });
+  root.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { el } = drag;
+    const dy = e.clientY - drag.y0;
+    el.style.transform = `translateY(${dy}px)`;
+    const top = () => el.getBoundingClientRect().top - (e.clientY - drag.y0);
+    const sibs = [...root.querySelectorAll('.hblock')].filter((x) => x !== el);
+    const before = top();
+    for (const s of sibs) {
+      const r = s.getBoundingClientRect();
+      const mid = r.top + r.height / 2;
+      const isAfter = el.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING;
+      if (isAfter && e.clientY > mid && dy > 0) { s.after(el); break; }
+      if (!isAfter && e.clientY < mid && dy < 0) { s.before(el); break; }
+    }
+    const after = top();
+    if (after !== before) { drag.y0 += after - before; el.style.transform = `translateY(${e.clientY - drag.y0}px)`; }
+    if (e.clientY < 70) window.scrollBy(0, -12); else if (e.clientY > innerHeight - 110) window.scrollBy(0, 12);
+  });
+  const drop = async (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { el } = drag;
+    drag = null;
+    el.classList.remove('dragging');
+    el.style.transform = '';
+    const shown = [...root.querySelectorAll('.hblock')].map((x) => x.dataset.block);
+    const hidden = homeOrder().filter((id) => !shown.includes(id));
+    await saveHomeOrder([...shown, ...hidden]);
+  };
+  root.addEventListener('pointerup', drop);
+  root.addEventListener('pointercancel', drop);
+}
+homeGestures($('app'));
+S.home = () => {
+  if (homeEdit) {
+    return [
+      h('header', { class: 'top hb-bar' },
+        h('div', null, h('p', { class: 'date' }, 'Ranger l’accueil'), h('h1', null, 'Aujourd’hui')),
+        h('button', { class: 'strong inline hb-done', onclick: () => { homeEdit = false; render(true); } }, 'Terminé')),
+      h('p', { class: 'lead hb-help' }, 'Fais glisser une carte avec le doigt (ou utilise ↑ ↓) pour la mettre où tu veux.'),
+      homeBlocks(),
+      h('button', { class: 'link hb-done', onclick: async () => { await saveHomeOrder(null); homeEdit = false; render(true); } }, 'Remettre l’ordre de départ'),
+    ];
+  }
+  return [
+    h('header', { class: 'top' },
+      h('div', null, h('p', { class: 'date' }, longDate(today())), h('h1', null, 'Aujourd’hui')),
+      h('button', { class: 'icon', 'aria-label': 'Réglages', onclick: () => go('reglages') }, icon('gear', 22))),
+    homeBlocks(),
+    h('p', { class: 'small center hb-hint' }, 'Astuce : reste appuyée sur une carte pour changer l’ordre.'),
   ];
 };
 
@@ -1068,10 +1272,14 @@ S.budget = () => {
       h('p', { class: 't' }, fix.from ? `${fix.over.name} a dépassé de ${euro(fix.need)}. On les prend sur ${fix.from.name}, où il reste ${euro(fix.from.left)} ?` : `${fix.over.name} a dépassé de ${euro(fix.need)}.`),
       fix.from ? h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => moveQuota(fix.over.id, fix.from.id, fix.need) }, 'Oui'),
         h('button', { class: 'link', onclick: () => snooze('fix:' + fix.over.id) }, 'Plus tard')) : null) : null,
-    h('button', { class: 'card famcard', onclick: () => { nav.tab = 'epargne'; nav.stack = []; render(); } },
-      h('div', { class: 'between' }, h('span', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor('epargne')}` }), C.EPARGNE.name), icon('chev', 18)),
-      h('span', { class: 'small' }, ST.envelopes.filter((e) => e.kind !== 'impots').map((e) => e.name).join(' · ')),
-      sum.savingsUsed ? h('span', { class: 'small' }, `Payé avec ton épargne ce mois-ci : ${euro(sum.savingsUsed)} (hors budget)`) : null),
+    h('section', { class: 'card famcard' },
+      h('button', { class: 'plain', onclick: () => { nav.tab = 'epargne'; nav.stack = []; render(); } },
+        h('div', { class: 'between' }, h('span', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor('epargne')}` }), C.EPARGNE.name), icon('chev', 18)),
+        h('span', { class: 'small' }, ST.envelopes.filter((e) => e.kind !== 'impots').map((e) => e.name).join(' · '))),
+      h('div', { class: 'between' }, h('span', null, 'Total par mois'), h('span', { class: 'amt' }, euro(ST.plan.savingsManual ?? ST.plan.savings ?? 0))),
+      h('span', { class: 'small' }, (ST.plan.savingsManual ?? null) !== null ? 'Fixé par toi' : 'Automatique : 20 % de ton salaire'),
+      sum.savingsUsed ? h('span', { class: 'small' }, `Payé avec ton épargne ce mois-ci : ${euro(sum.savingsUsed)} (hors budget)`) : null,
+      h('button', { class: 'link', onclick: editSavings }, 'Changer le total d’épargne')),
     h('section', { class: 'card' }, h('div', { class: 'between' }, h('h3', null, 'Entrées d’argent du mois'), h('span', { class: 'amt in' }, euro(sum.income))),
       h('button', { class: 'link', onclick: () => go('ajout', { sens: 'in' }) }, '+ Ajouter une entrée d’argent')),
     h('div', { class: 'links' },
@@ -1171,7 +1379,8 @@ S.cats = () => [
     h('button', { class: 'link', onclick: () => go('catEdit', { fam }) }, '+ Ajouter une sous-catégorie'))),
   h('section', { class: 'card' },
     h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor('epargne')}` }), C.EPARGNE.name), h('p', { class: 'small' }, C.EPARGNE.help),
-    h('ul', { class: 'list' }, ST.envelopes.filter((e) => e.kind !== 'impots').map((e) => item(e.name, envKindTxt(e), euro(e.saved || 0), () => go('env', { id: e.id })))),
+    h('ul', { class: 'list' }, item('Total par mois', savingsTotalTxt().split(' · ')[1], euro(ST.plan.savingsManual ?? ST.plan.savings ?? 0), editSavings),
+      ST.envelopes.filter((e) => e.kind !== 'impots').map((e) => item(e.name, envKindTxt(e), euro(e.saved || 0), () => go('env', { id: e.id })))),
     h('button', { class: 'link', onclick: () => go('potNew') }, '+ Ajouter une sous-catégorie d’épargne')),
 ];
 /** Les paiements récurrents reliés à une sous-catégorie, en une ligne. */
@@ -1221,14 +1430,17 @@ S.repartition = () => {
   const ym = thisMonth();
   const tp = taxNow();
   const split = M.proposeSplit(ST, OPS, ym, tp.monthly);
+  // les dépenses annuelles sont comptées dans la sous-catégorie choisie pour chacune (Assurance → Obligatoire…)
+  const pt = split.salary ? previewTree(split, ym, tp.monthly) : null;
+  const annIn = (fam) => (pt ? (pt.parts.find((p) => p.id === fam) || { children: [] }).children.reduce((t, c) => t + (c.annual || 0), 0) : 0);
+  const famSub = (fam, base) => { const a = annIn(fam); return a ? `${base} · dont ${euro(a)} de dépenses annuelles${fam === 'oblig' && split.annualDueNow ? ` (${euro(split.annualDueNow)} à payer ce mois-ci)` : ''}` : base; };
   const lines = [
-    ['Obligatoire', split.oblig, split.billsTotal ? `dont ${split.bills.map((b) => `${b.a.name} ${euro(b.cents)}`).join(', ')} (lissé sur 12 mois)` : 'loyer, énergie, courses, transport…'],
+    ['Obligatoire', split.oblig + annIn('oblig'), famSub('oblig', split.billsTotal ? `dont ${split.bills.map((b) => `${b.a.name} ${euro(b.cents)}`).join(', ')} (lissé sur 12 mois)` : 'loyer, énergie, courses, transport…')],
     ['Impôts', split.taxMonthly, 'le solde de septembre'],
-    ['Dépenses annuelles', split.annual, split.annualDueNow ? 'dont ' + euro(split.annualDueNow) + ' à payer ce mois-ci' : 'assurance, taxe… préparées chaque mois'],
-    ['Épargne', split.savings, 'coussin, imprévus, voyage, investir'],
-    ['Loisirs', split.loisirs, 'shopping, restos, sorties…'],
+    ['Épargne', split.savings, (split.savingsManual !== null ? 'fixé par toi' : '20 % du salaire') + ' · touche pour changer', editSavings],
+    ['Loisirs', split.loisirs + annIn('loisirs'), famSub('loisirs', 'shopping, restos, sorties…')],
   ];
-  const left = split.salary - lines.reduce((s, l) => s + l[1], 0);
+  const left = split.salary - lines.reduce((s, l) => s + l[1], 0) - (split.annual - annIn('oblig') - annIn('loisirs'));
   return [
     backBar(prevLabel()),
     ...title(`Ta répartition de ${M.monthName(ym)}`, split.basedOnHabits ? 'Calculée sur tes dépenses des 2 derniers mois.' : 'Point de départ : 50 % pour l’obligatoire, 30 % pour les loisirs, 20 % pour l’épargne. Elle s’ajustera à tes vraies dépenses après 2 mois.'),
@@ -1237,7 +1449,7 @@ S.repartition = () => {
         const v = await askAmount('Ton salaire net par mois', 'Le montant qui arrive sur ton compte (après impôt prélevé).', ST.profile.salary ? (ST.profile.salary / 100).toLocaleString('fr-FR') : '');
         if (v) { ST.profile.salary = v; await saveState(); render(true); }
       } }, split.salary ? euro(split.salary) : 'Indiquer')),
-      h('ul', { class: 'list' }, lines.filter(([l, v]) => v > 0 || l === 'Épargne' || l === 'Loisirs').map(([l, v, sub]) => item(l, sub, euro(v)))),
+      h('ul', { class: 'list' }, lines.filter(([l, v]) => v > 0 || l === 'Épargne' || l === 'Loisirs').map(([l, v, sub, fn]) => item(l, sub, euro(v), fn))),
       split.annualNeed > split.annualSave ? h('p', { class: 'msg warn' }, `Tes dépenses annuelles demanderaient ${euro(split.annualNeed)} ce mois-ci : le salaire ne suffit pas pour tout. Les plus urgentes passent d’abord, les autres sont « à rattraper ».`) : null,
       split.annual > 0 && split.savings < Math.round(split.salary * 0.2 / 1000) * 1000 ? h('p', { class: 'small' }, 'Tes dépenses annuelles passent avant l’épargne ce mois-ci : une facture datée ne peut pas attendre.') : null,
       left > 0 ? h('p', { class: 'small' }, `Il reste ${euro(left)} non attribués : ils restent sur ton compte, en marge de sécurité.`) : null),
@@ -1336,6 +1548,47 @@ S.detteNew = ({ dir, cents, opId }) => {
 // =====================================================================
 // Épargne
 // =====================================================================
+/** Le total d'épargne par mois : automatique (20 % du salaire) ou fixé à la main. */
+function savingsTotalTxt() {
+  const man = ST.plan.savingsManual;
+  return man !== null && man !== undefined ? `${euro(man)} par mois · fixé par toi` : `${euro(ST.plan.savings || 0)} par mois · automatique (20 % du salaire)`;
+}
+async function editSavings() {
+  const man = ST.plan.savingsManual;
+  const auto = man === null || man === undefined;
+  const r = await ask('Combien épargner chaque mois ?', auto ? `Aujourd’hui : automatique, 20 % de ton salaire (${euro(ST.plan.savings || 0)}).` : `Aujourd’hui : ${euro(man)}, fixé par toi.`,
+    [{ label: 'Fixer le montant moi-même', value: 'man' }, auto ? null : { label: 'Revenir à l’automatique (20 %)', value: 'auto', kind: 'secondary' }, { label: 'Annuler', value: null, kind: 'link' }].filter(Boolean));
+  if (!r) return;
+  if (r === 'man') {
+    const v = await askAmount('Épargne par mois', 'Le total à mettre de côté chaque mois : coussin, imprévus, projets, investir. Mets 0 pour ne rien épargner ce mois-ci.', !auto ? (man / 100).toLocaleString('fr-FR') : ((ST.plan.savings || 0) / 100).toLocaleString('fr-FR'), { zero: true });
+    if (typeof v !== 'number') return;
+    ST.plan.savingsManual = v;
+  } else ST.plan.savingsManual = null;
+  const ym = thisMonth();
+  const split = M.proposeSplit(ST, OPS, ym, taxNow().monthly);
+  const mo = ST.months[ym] || {};
+  if (!mo.saved) ST.plan.savings = split.savings;
+  await saveState();
+  if (mo.validated && !mo.saved) {
+    const go2 = await ask('C’est noté', `Épargne : ${euro(split.savings)} par mois${split.savings < (ST.plan.savingsManual ?? 0) ? ' (le maximum possible avec ton salaire)' : ''}. On ajuste aussi tes loisirs dans la répartition de ce mois ?`,
+      [{ label: 'Oui, voir la répartition', value: true }, { label: 'Plus tard', value: false, kind: 'secondary' }]);
+    if (go2) return go('repartition');
+  } else toast(mo.saved ? 'C’est noté pour le mois prochain : l’épargne de ce mois est déjà faite.' : 'C’est noté.');
+  render(true);
+}
+/** Où virer l'épargne du mois : par livret. */
+function transferPlan(parts) {
+  const by = new Map();
+  for (const p of parts) {
+    const key = p.annual ? 'ann:' + p.annual : 'env:' + p.id;
+    const x = M.holderByKey(ST, key);
+    const a = x && accById(x.h.account);
+    const k = a ? a.name : '';
+    by.set(k, (by.get(k) || 0) + p.cents);
+  }
+  if (!(ST.accounts || []).length) return null;
+  return h('div', { class: 'xfer' }, [...by].map(([k, c]) => h('p', { class: 'small' }, k ? `→ Vire ${euro(c)} vers ${k}` : `→ ${euro(c)} pour des enveloppes sans livret choisi`)));
+}
 S.epargne = () => {
   const ym = thisMonth();
   const tp = taxNow();
@@ -1347,19 +1600,20 @@ S.epargne = () => {
   return [
     h('header', { class: 'top' }, h('div', null, h('h1', null, 'Épargne'))),
     h('p', { class: 'lead' }, 'Chaque euro mis de côté a un but.'),
-    mo.saved ? h('section', { class: 'card center' }, h('p', { class: 'muted' }, `Ce mois-ci, tu as mis de côté`), h('p', { class: 'big' }, euro(mo.savedTotal || 0)), statusLine('ok', `C’est fait pour ${M.monthName(ym)}`))
+    mo.saved ? h('section', { class: 'card center' }, h('p', { class: 'muted' }, `Ce mois-ci, tu as mis de côté`), h('p', { class: 'big' }, euro(mo.savedTotal || 0)), statusLine('ok', `C’est fait pour ${M.monthName(ym)}`), h('button', { class: 'link', onclick: editSavings }, 'Changer le total : ' + savingsTotalTxt()))
       : plan.total > 0 ? h('section', { class: 'card' },
         h('p', { class: 'muted' }, 'Ce mois-ci, mets de côté'),
         h('p', { class: 'big' }, euro(plan.total)),
         h('ul', { class: 'list' }, plan.parts.map((p) => item(p.annual ? (annualById(p.annual) || {}).name : envName(p.id), p.annual ? 'dépense annuelle' : null, euro(p.cents)))),
-        h('p', { class: 'small' }, 'Fais un virement vers ton livret (ou ton placement), puis touche « C’est fait ».'),
+        transferPlan(plan.parts) || h('p', { class: 'small' }, 'Fais un virement vers ton livret (ou ton placement), puis touche « C’est fait ».'),
         h('button', { onclick: async () => {
           for (const p of plan.parts) {
             if (p.annual) { const a = annualById(p.annual); if (a) a.saved = (a.saved || 0) + p.cents; } else M.env(ST, p.id).saved += p.cents;
           }
           ST.months[ym] = { ...mo, saved: true, savedTotal: plan.total, savedParts: plan.parts };
           await saveState(); toast('Bravo ! Ton épargne avance.'); render(true);
-        } }, 'C’est fait'))
+        } }, 'C’est fait'),
+        h('button', { class: 'link', onclick: editSavings }, 'Changer le total : ' + savingsTotalTxt()))
         : h('section', { class: 'card' }, h('p', null, 'Valide ta répartition pour savoir combien mettre de côté chaque mois.'), h('button', { onclick: () => go('repartition') }, 'Ma répartition')),
     envs.map((e) => {
       const target = e.kind === 'coussin' ? (e.target || plan.cushionTarget) : e.kind === 'impots' ? Math.max(0, tp.current.reduce((s, r) => s + Math.max(0, r.solde), 0)) : e.target || 0;
@@ -1373,6 +1627,9 @@ S.epargne = () => {
         h('span', { class: 'small' }, sub));
     }),
     h('div', { class: 'row' }, h('button', { class: 'secondary', onclick: () => go('potNew') }, '+ Sous-catégorie'), h('button', { class: 'secondary', onclick: () => go('projetNew') }, '+ Projet daté')),
+    (ST.accounts || []).length ? h('section', { class: 'card' }, h('h3', null, 'Mes livrets'), h('ul', { class: 'list' }, ST.accounts.map((a) => { const v = M.accountView(ST, a); return item(a.name, v.status === 'ok' ? 'Tout colle ✓' : v.status === 'libre' ? `${euro(v.gap)} pas rangés` : `il manque ${euro(-v.gap)}`, euro(v.balance), () => go('livret', { id: a.id })); })),
+      h('button', { class: 'link', onclick: () => go('livretNew') }, '+ Ajouter un livret'))
+      : h('button', { class: 'link', onclick: () => go('livretNew') }, '+ Noter mes livrets (Livret A, Livret Jeune…)'),
     h('button', { class: 'link', onclick: () => go('cats') }, 'Gérer mes catégories (obligatoire, loisirs, épargne)'),
     h('div', { class: 'links' },
       h('button', { class: 'link', onclick: () => go('impots') }, 'Mes impôts'),
@@ -1403,6 +1660,7 @@ S.env = ({ id }) => {
       e.kind === 'coussin' ? h('p', { class: 'muted' }, rich(`Cible : 3 mois de dépenses obligatoires. Place-le sur un [livret A] ou un [LDDS].`)) : null),
     h('section', { class: 'card' }, h('h3', null, adv.where), h('p', null, rich(adv.text))),
     h('div', { class: 'row' }, h('button', { class: 'secondary', onclick: () => move(1) }, 'J’ai ajouté'), h('button', { class: 'secondary', onclick: () => move(-1) }, 'J’ai retiré')),
+    accountLine('env:' + e.id, e.name),
     e.kind === 'coussin' || e.kind === 'projet' ? h('button', { class: 'link', onclick: async () => {
       const c = await askAmount('Montant visé', e.kind === 'coussin' ? `Proposé : ${euro(plan.cushionTarget)} (3 mois d’obligatoires).` : null, target ? (target / 100).toLocaleString('fr-FR') : '');
       if (c) { e.target = c; await saveState(); render(true); }
@@ -1427,6 +1685,117 @@ S.env = ({ id }) => {
       ST.removedEnvelopes = [...new Set([...(ST.removedEnvelopes || []), id])];
       await saveState(); back();
     } }, 'Supprimer') : h('p', { class: 'small' }, 'Le coussin de sécurité ne se supprime pas : c’est la base de ton épargne.'),
+  ];
+};
+// ---------- livrets ----------
+const accById = (id) => (ST.accounts || []).find((a) => a.id === id);
+/** Choisir le livret où est rangé l'argent d'une enveloppe ou d'une cagnotte. */
+async function pickAccount(key, label) {
+  const x = M.holderByKey(ST, key);
+  if (!x) return;
+  const accs = ST.accounts || [];
+  const r = await ask(`Où est l’argent de « ${label} » ?`, accs.length ? 'Son argent est déjà sur ce livret : son solde ne change pas, mais l’app saura à quoi il sert.' : 'Ajoute d’abord un livret.',
+    [...accs.map((a) => ({ label: a.name, value: a.id, kind: a.id === x.h.account ? undefined : 'secondary' })), x.h.account ? { label: 'Nulle part pour l’instant', value: '-', kind: 'secondary' } : null, { label: '+ Nouveau livret', value: '+', kind: 'link' }, { label: 'Annuler', value: null, kind: 'link' }].filter(Boolean));
+  if (!r) return;
+  if (r === '+') return go('livretNew', { with: key });
+  M.placeHolder(ST, key, r === '-' ? null : r);
+  await saveState(); render(true);
+}
+function accountLine(key, label) {
+  const x = M.holderByKey(ST, key);
+  const a = x && accById(x.h.account);
+  return h('button', { class: 'card accline', onclick: () => pickAccount(key, label) },
+    h('span', null, h('span', { class: 'small' }, 'Rangée sur'), h('strong', null, a ? a.name : 'Aucun livret choisi')), h('span', { class: 'link' }, 'Changer'));
+}
+async function noteBalanceAsk(acc) {
+  const v = await askAmount(`Solde de ${acc.name}`, 'Le montant affiché dans l’app de ta banque aujourd’hui.', acc.noted ? (M.accountView(ST, acc).balance / 100).toLocaleString('fr-FR') : '', { zero: true });
+  if (typeof v !== 'number') return false;
+  M.noteBalance(ST, acc, v, today());
+  await saveState(); render(true);
+  return true;
+}
+S.livret = ({ id }) => {
+  const acc = accById(id);
+  if (!acc) return [backBar(prevLabel()), h('p', null, 'Livret supprimé.')];
+  const v = M.accountView(ST, acc);
+  const pct = (c) => `${Math.round((c / Math.max(1, v.balance)) * 100)} %`;
+  const dd = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
+  const others = M.holders(ST).filter((x) => x.h.account !== acc.id && (x.env || (x.h.saved || 0) > 0));
+  const envChoices = M.holders(ST).filter((x) => !x.annual || x.h.account === acc.id);
+  return [
+    backBar(prevLabel()),
+    ...title(acc.name, 'À quoi sert chaque euro de ce livret, d’après tes enveloppes d’épargne.'),
+    h('section', { class: 'card center' },
+      donut(v, 168),
+      h('p', { class: 'big' }, euro(v.balance)),
+      h('p', { class: 'muted' }, acc.notedAt ? `Noté le ${dd(acc.notedAt)} : ${euro(v.noted)}${v.moved ? ` · ${v.moved > 0 ? '+' : '−'} ${euro(Math.abs(v.moved))} depuis, suivis par l’app` : ''}` : 'Solde pas encore noté'),
+      h('button', { class: 'secondary', onclick: () => noteBalanceAsk(acc) }, 'Noter le solde de ma banque')),
+    h('section', { class: 'card' }, h('h3', null, 'À quoi sert cet argent'),
+      v.slices.length || v.gap > 0 ? h('ul', { class: 'list' },
+        v.slices.map((x, i) => h('li', { class: 'item', onclick: () => (x.env ? go(x.env === 'impots' ? 'impots' : 'env', { id: x.env }) : go('annuelEdit', { id: x.annual })), role: 'button' },
+          h('span', { class: 'sw', style: `background:${sliceCol(i)}` }), h('span', { style: 'flex:1;min-width:0' }, x.label, h('span', { class: 'sub' }, `${pct(x.cents)} de ce livret`)), h('span', { class: 'amt' }, euro(x.cents)))),
+        v.gap > 0 ? h('li', { class: 'item' }, h('span', { class: 'sw', style: 'background:var(--line)' }), h('span', { style: 'flex:1' }, 'Pas encore rangé', h('span', { class: 'sub' }, pct(v.gap))), h('span', { class: 'amt' }, euro(v.gap))) : null)
+        : h('p', { class: 'small' }, 'Aucune enveloppe rangée ici pour l’instant.'),
+      h('button', { class: 'link', onclick: async () => {
+        const r = await ask('Ranger une enveloppe sur ce livret', 'Son argent est déjà sur ce livret : le solde ne change pas, mais il aura un but.',
+          [...others.map((x) => ({ label: `${x.label} · ${euro(x.h.saved || 0)}${x.h.account && accById(x.h.account) ? ` (sur ${accById(x.h.account).name})` : ''}`, value: x.key, kind: 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
+        if (!r) return;
+        M.placeHolder(ST, r, acc.id); await saveState(); render(true);
+      } }, '+ Ranger une enveloppe ici')),
+    h('section', { class: 'card recon ' + v.status },
+      h('h3', null, v.status === 'ok' ? 'Tout colle avec ta banque' : v.status === 'libre' ? 'De l’argent sans but' : 'Il manque de l’argent'),
+      h('div', { class: 'recgrid' },
+        h('span', null, 'Solde du livret'), h('span', { class: 'amt' }, euro(v.balance)),
+        h('span', null, 'Rangé dans tes enveloppes'), h('span', { class: 'amt' }, euro(v.assigned)),
+        h('span', null, h('strong', null, v.status === 'ok' ? 'Écart' : v.gap > 0 ? 'Pas rangé' : 'Il manque')), h('strong', { class: 'amt' }, euro(Math.abs(v.gap)))),
+      v.status === 'ok' ? h('p', { class: 'small' }, 'Chaque euro de ce livret a un but. Note le solde de temps en temps (une fois par mois) pour vérifier que ça colle toujours.')
+        : v.status === 'libre' ? [h('p', { class: 'small' }, 'Ça arrive quand tu as mis de l’argent sur ce livret sans le dire à l’app, ou avec les intérêts. Donne-lui un but :'),
+          h('button', { onclick: async () => {
+            const r = await ask(`Ranger ${euro(v.gap)}`, 'Dans quelle enveloppe ?', [...envChoices.map((x) => ({ label: x.label, value: x.key, kind: x.env === 'coussin' ? undefined : 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
+            if (!r) return;
+            M.adjustInAccount(ST, acc, r, v.gap); await saveState(); toast('Rangé. Tout colle.'); render(true);
+          } }, `Ranger les ${euro(v.gap)} dans une enveloppe`)]
+          : [h('p', { class: 'small' }, `Tes enveloppes comptent ${euro(v.assigned)}, mais le livret n’a que ${euro(v.balance)}. Trois raisons possibles :`),
+            h('ol', { class: 'small reasons' },
+              h('li', null, 'Tu as retiré de l’argent sans le noter dans l’app : dis de quelle enveloppe il est sorti.'),
+              h('li', null, 'Tu as touché « C’est fait » pour l’épargne du mois mais le virement n’est pas encore parti : fais-le, puis note le nouveau solde.'),
+              h('li', null, 'Le solde noté n’est plus à jour : note-le à nouveau.')),
+            v.slices.length ? h('button', { onclick: async () => {
+              const r = await ask(`De quelle enveloppe sont sortis les ${euro(-v.gap)} ?`, 'Elle baisse, le solde du livret ne bouge pas.', [...v.slices.map((x) => ({ label: `${x.label} · ${euro(x.cents)}`, value: x.key, kind: 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
+              if (!r) return;
+              const got = -M.adjustInAccount(ST, acc, r, v.gap);
+              await saveState(); toast(got < -v.gap ? `${euro(got)} retirés : il manque encore ${euro(-v.gap - got)}.` : 'Corrigé. Tout colle.'); render(true);
+            } }, 'J’ai retiré de l’argent') : null,
+            h('button', { class: 'secondary', onclick: () => noteBalanceAsk(acc) }, 'Noter le solde à nouveau')]),
+    h('div', { class: 'links' },
+      h('button', { class: 'link', onclick: async () => { const n = await askText('Nom du livret', acc.name); if (n) { acc.name = n.slice(0, 30); await saveState(); render(true); } } }, 'Renommer'),
+      h('button', { class: 'link danger-link', onclick: async () => {
+        if (!(await ask(`Retirer « ${acc.name} » ?`, 'Tes enveloppes gardent leur argent, elles ne seront simplement plus rangées dans ce livret.', [{ label: 'Retirer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
+        for (const x of M.holders(ST)) if (x.h.account === acc.id) M.placeHolder(ST, x.key, null);
+        ST.accounts = ST.accounts.filter((a) => a.id !== acc.id);
+        await saveState(); back();
+      } }, 'Retirer ce livret')),
+  ];
+};
+S.livretNew = ({ with: preKey } = {}) => {
+  const name = h('input', { id: 'ln', placeholder: 'Livret A, Livret Jeune, LDDS…', maxlength: '30', autocomplete: 'off' });
+  const cand = M.holders(ST).filter((x) => ((x.h.saved || 0) > 0 && !accById(x.h.account)) || x.key === preKey);
+  const boxes = cand.map((x) => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: x.key, checked: x.key === preKey || x.env === 'coussin' }), h('span', null, `${x.label} · ${euro(x.h.saved || 0)}`)));
+  return [
+    backBar(prevLabel()),
+    ...title('Nouveau livret', 'Un compte d’épargne de ta banque. Tu notes son solde de temps en temps, l’app range chaque euro dans une enveloppe.'),
+    h('div', { class: 'chips' }, ['Livret A', 'Livret Jeune', 'LDDS', 'LEP', 'Compte sur livret'].map((n) => h('button', { class: 'chip', onclick: () => { name.value = n; } }, n))),
+    h('label', null, 'Nom', name),
+    h('label', null, 'Solde aujourd’hui (€), lu dans l’app de ta banque', amountInput('lb', 0)),
+    cand.length ? h('section', { class: 'card' }, h('h3', null, 'Qu’y a-t-il dessus ?'), h('p', { class: 'small' }, 'Coche les enveloppes dont l’argent est sur ce livret.'), boxes) : null,
+    h('button', { onclick: async () => {
+      if (!name.value.trim()) return toast('Donne un nom.');
+      const acc = { id: 'l-' + uid().slice(0, 8), name: name.value.trim() };
+      ST.accounts = [...(ST.accounts || []), acc];
+      for (const b of boxes) { const c = b.querySelector('input'); if (c.checked) M.placeHolder(ST, c.value, acc.id); }
+      M.noteBalance(ST, acc, readAmount('lb') || 0, today());
+      await saveState(); replace('livret', { id: acc.id });
+    } }, 'Ajouter'),
   ];
 };
 S.potNew = () => {
@@ -2089,7 +2458,6 @@ function explainNode(node, part) {
   else if (node.annual) act = ['Voir cette dépense', to('annuelEdit', { id: node.annual })];
   else if (node.env === 'impots' || pid === 'impots') act = ['Voir mes impôts', to('impots')];
   else if (node.env) act = ['Voir cette enveloppe', to('env', { id: node.env })];
-  else if (pid === 'annuel') act = ['Mes dépenses annuelles', tab('annuel')];
   else if (pid === 'epargne') act = ['Mon épargne', tab('epargne')];
   else if (pid === 'loisirs' || pid === 'oblig') act = ['Voir le budget', tab('budget')];
   else if (pid === 'salaire') act = ['Changer mon salaire', to('repartition')];
@@ -2100,6 +2468,7 @@ function explainNode(node, part) {
     h('p', { class: 'big' }, euro(node.cents)),
     pid !== 'salaire' ? h('p', { class: 'muted' }, `${pct} % de ton salaire, chaque mois.`) : null,
     h('p', null, info.text),
+    node.annual && node.cat ? h('p', { class: 'small' }, `Dont ${euro(node.annual)} pour tes dépenses annuelles rangées ici (${M.activeAnnuals(ST).filter((a) => a.repeat !== 'variable' && M.annualCat(ST, a) === node.cat).map((a) => a.name).join(', ') || 'réserve du mois'}).`) : null,
     act ? h('button', { onclick: act[1] }, act[0]) : null,
     h('button', { class: 'link', onclick: () => closeOverlay() }, 'Fermer'),
   ]);
@@ -2241,10 +2610,14 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
     }).filter((x) => x.from && x.to && x.to >= x.from && x.cents > 0);
   };
   const varDraft = () => M.refreshVariable({ repeat: 'variable', bills: readBills(), fixed: readAmount('af') || 0, saved: 0, due: thisMonth(), cents: 0 });
-  const billCatSel = catSelect('abc', M.billCat(ST, a.cat ? a : { cat: M.guessCat(ST, a.name || '') }));
+  // la sous-catégorie où son montant du mois apparaît (budget, arbre) : pour tous les types de dépense
+  const billCatSel = catSelect('abc', a.cat ? M.annualCat(ST, a) : M.annualCat(ST, { repeat: a.repeat, cat: M.guessCat(ST, a.name || '') }));
+  let catTouched = !!id;
+  billCatSel.addEventListener('change', () => { catTouched = true; });
+  const catHelp = h('p', { class: 'small' });
+  const drawCatHelp = () => { catHelp.textContent = repeat === 'variable' ? 'Son montant lissé apparaît chaque mois dans cette sous-catégorie (budget et arbre).' : 'Ce que tu mets de côté chaque mois pour elle apparaît dans cette sous-catégorie de l’arbre, au lieu d’une branche à part.'; };
   fixedIn.addEventListener('input', () => upd());
   const varBox = h('div', { class: 'varbox', hidden: repeat !== 'variable' },
-    h('label', null, 'Rangée dans', billCatSel),
     h('label', null, 'Part fixe ajoutée chaque mois (€)', fixedIn),
     h('p', { class: 'small' }, 'Par exemple l’électricité à 35 € par mois facturée avec le gaz. Mets 0 s’il n’y en a pas.'),
     h('p', { class: 'muted' }, 'Tes dernières factures, sans la part fixe. Les dates peuvent être irrégulières : l’app apprend le rythme. « Prélevée le » : la date où l’argent est parti, ou partira.'),
@@ -2255,6 +2628,8 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       rowsBox.append(billRow(lastB ? { from: M.addDays(lastB.to, 1) } : {}));
     } }, '+ Ajouter une facture'));
   const name = h('input', { id: 'an', value: a.name, placeholder: 'Assurance auto, taxe foncière…', maxlength: '40', autocomplete: 'off' });
+  const guessFromName = () => { if (catTouched) return; const g = M.guessCat(ST, name.value || ''); if (g) billCatSel.value = g; };
+  name.addEventListener('input', guessFromName);
   const month = h('select', { id: 'am' }, Array.from({ length: 12 }, (_, i) => h('option', { value: String(i + 1) }, cap(M.monthName(`2000-${String(i + 1).padStart(2, '0')}`)))));
   month.value = String(Number(a.due.slice(5, 7)));
   const yearSel = h('select', { id: 'ay' }, [0, 1, 2].map((n) => { const y = Number(thisMonth().slice(0, 4)) + n; return h('option', { value: String(y) }, String(y)); }));
@@ -2263,7 +2638,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
   const preview = h('p', { class: 'msg' });
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Fréquence' });
   const drawSeg = () => seg.replaceChildren(...[['annuel', 'Chaque année'], ['une-fois', 'Une fois'], ['variable', 'Variable']].map(([k, l]) => h('button', { class: k === repeat ? 'on' : '', 'aria-pressed': String(k === repeat), onclick: () => {
-    repeat = k; drawSeg(); yearBox.hidden = k !== 'une-fois'; varBox.hidden = k !== 'variable'; fixedBox.hidden = k === 'variable'; savedBox().hidden = k === 'variable'; segHelp.textContent = SEG_HELP[k]; upd();
+    repeat = k; drawSeg(); drawCatHelp(); yearBox.hidden = k !== 'une-fois'; varBox.hidden = k !== 'variable'; fixedBox.hidden = k === 'variable'; savedBox().hidden = k === 'variable'; segHelp.textContent = SEG_HELP[k]; upd();
   } }, l)));
   const savedBox = () => document.querySelector('.savedbox');
   const SEG_HELP = { annuel: 'Même montant, même mois, chaque année.', 'une-fois': 'Une grosse dépense prévue à une date, une seule fois.', variable: 'Une facture qui revient souvent mais change de montant et de date : gaz, électricité, eau. Comptée le mois où elle tombe.' };
@@ -2300,21 +2675,23 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
   const amt = amountInput('aa', a.cents); const sv = amountInput('as', a.saved);
   for (const el of [amt, sv, month, yearSel]) { el.addEventListener('input', upd); el.addEventListener('change', upd); }
   const fixedBox = h('div', { class: 'varbox', hidden: repeat === 'variable' }, h('label', null, 'Combien (€) ?', amt), h('label', null, 'Quel mois ?', month));
-  drawSeg();
+  drawSeg(); drawCatHelp();
   setTimeout(upd, 0);
   const ops = id ? OPS.filter((o) => o.kind === 'annuel' && o.annualId === id).sort((x, y) => y.date.localeCompare(x.date)) : [];
   return [
     backBar(prevLabel()),
     ...title(id ? a.name : 'Nouvelle dépense à prévoir', id ? null : 'Une facture qui revient chaque année, une facture variable comme le gaz, ou une grosse dépense prévue à une date.'),
-    !id ? h('div', { class: 'chips' }, C.ANNUAL_SUGGESTIONS.map((s) => h('button', { class: 'chip', onclick: () => { name.value = s; } }, s)),
-      ['Gaz et électricité', 'Eau'].map((s) => h('button', { class: 'chip', onclick: () => { name.value = s; if (repeat !== 'variable') seg.querySelectorAll('button')[2].click(); } }, s))) : null,
+    !id ? h('div', { class: 'chips' }, C.ANNUAL_SUGGESTIONS.map((s) => h('button', { class: 'chip', onclick: () => { name.value = s; guessFromName(); } }, s)),
+      ['Gaz et électricité', 'Eau'].map((s) => h('button', { class: 'chip', onclick: () => { name.value = s; guessFromName(); if (repeat !== 'variable') seg.querySelectorAll('button')[2].click(); } }, s))) : null,
     h('label', null, 'C’est quoi ?', name),
     seg, segHelp,
     fixedBox,
     yearBox,
+    h('label', null, 'Rangée dans', billCatSel), catHelp,
     varBox,
     h('label', { class: 'savedbox', hidden: repeat === 'variable' }, h('span', null, rich('Déjà mis de côté pour elle (€), dans sa [cagnotte]')), sv),
     preview, varPreview,
+    id && a.repeat !== 'variable' ? accountLine('ann:' + a.id, a.name) : null,
     h('button', { onclick: async () => {
       const isNew = !id;
       if (repeat === 'variable') {
@@ -2328,7 +2705,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       } else {
         const c = readAmount('aa');
         if (!name.value.trim() || !c) return toast('Indique un nom et un montant.');
-        Object.assign(a, { name: name.value.trim(), cents: c, due: dueOf(), repeat, saved: readAmount('as') || 0, active: true });
+        Object.assign(a, { name: name.value.trim(), cents: c, due: dueOf(), repeat, saved: readAmount('as') || 0, active: true, cat: billCatSel.value });
       }
       if (isNew) { a.id = 'a-' + uid().slice(0, 8); ST.annuals.push(a); }
       ST.flags.annualIntro = true;
