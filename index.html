@@ -87,6 +87,8 @@ textarea{min-height:96px}
 .chip.on{background:var(--accent);color:var(--accent-ink)}
 .seg{display:flex;background:var(--soft);border-radius:999px;padding:4px;gap:4px}
 .seg button{background:transparent;color:var(--ink);min-height:42px;font-weight:600}
+.seg4{display:grid;grid-template-columns:1fr 1fr;border-radius:22px}
+.seg4 button{border-radius:18px;padding:8px 10px}
 .seg button.on{background:var(--card);color:var(--accent);box-shadow:0 1px 4px rgba(0,0,0,.08)}
 .list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
 .list li{border-top:1px solid var(--line)}
@@ -293,6 +295,10 @@ button.plain{background:transparent;color:var(--ink);padding:0;min-height:0;text
 .hb-mv{width:38px;min-height:38px;height:38px;padding:0;border-radius:50%;background:var(--card);color:var(--accent);border:1px solid var(--line);font-size:18px;box-shadow:0 2px 8px rgba(0,0,0,.12)}
 .hb-bar .hb-done{width:auto;min-height:42px;padding:8px 18px}
 .hb-hint{opacity:.8}
+.slide{display:flex;flex-direction:column;gap:6px;padding:10px 0;border-top:1px solid var(--line)}
+.slide:first-child{border-top:0}
+.slide input[type=range]{width:100%;accent-color:var(--accent);min-height:32px}
+.slide .sub{display:block;font-size:13px;color:var(--muted)}
 .hcompact{flex-direction:row;align-items:center;min-height:74px;padding:14px 130px 14px 20px;grid-column:1/-1!important}
 .hcompact .hb-tools{top:50%;transform:translateY(-50%)}
 @media (prefers-reduced-motion: reduce){ .reordering .hblock{animation:none!important} }

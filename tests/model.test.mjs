@@ -14,7 +14,7 @@ test('impôt : salarié seul, décote comprise', () => {
 test('migration du prototype : rien ne se perd', () => {
   const ops = [{ id: 'a', date: '2026-12-18', cents: 4280, origin: 'raccourci' }, { id: 'b', date: '2026-12-18', cents: 180000, sens: 'in', origin: 'manuel' }];
   const { st, fixed } = M.migrateState(null, ops);
-  assert.equal(st.v, 7);
+  assert.equal(st.v, 8);
   assert.equal(ops[0].sens, 'out');
   assert.equal(ops[1].kind, 'revenu');
   assert.equal(fixed.length, 2);
@@ -154,10 +154,15 @@ test('arbre de l’argent : les parts font le salaire', () => {
 
 test('épargne fixée à la main, « il te reste » depuis le salaire, livrets réconciliés', () => {
   const s = st0();
+  const total = (x) => x.oblig + x.loisirs + x.taxMonthly + x.annual + x.savings;
   s.plan.savingsManual = 25000;
-  assert.equal(M.proposeSplit(s, [], '2026-12', 0).savings, 25000);
+  let sp = M.proposeSplit(s, [], '2026-12', 0);
+  assert.ok(sp.savings >= 25000 && sp.savings < 26000);
+  assert.equal(total(sp), 180000); // pas de marge : tout le salaire a une place
   s.plan.savingsManual = null;
-  assert.equal(M.proposeSplit(s, [], '2026-12', 0).savings, 36000); // 20 % de 1 800 €
+  sp = M.proposeSplit(s, [], '2026-12', 0);
+  assert.ok(sp.savings >= 36000); // 20 % de 1 800 €, plus les arrondis
+  assert.equal(total(sp), 180000);
   // il te reste : salaire − ce qui est parti ; le loyer pas encore passé est « encore à sortir »
   s.recurrents.push({ id: 'r', label: 'Loyer', cents: 65000, day: 28, cat: 'loyer', active: true, since: '2026-12' });
   const ops = [{ id: '1', date: '2026-12-03', cents: 5000, sens: 'out', cat: 'courses' }];
@@ -166,41 +171,94 @@ test('épargne fixée à la main, « il te reste » depuis le salaire, livrets r
   assert.equal(f.reste, 175000);
   assert.equal(f.toGo[0].label, 'Loyer');
   assert.equal(f.free, 110000);
-  // épargne virée : elle sort du reste
   s.months['2026-12'] = { saved: true, savedTotal: 30000 };
   assert.equal(M.monthFlow(s, ops, '2026-12', '2026-12-19').reste, 145000);
-  // livret : 1 000 € notés, 600 € de coussin rangés dedans → 400 € pas encore rangés
-  const acc = { id: 'la', name: 'Livret A' };
+  // livret : 1 000 € notés, on attribue librement 400 € du coussin (qui en a 600)
+  const acc = { id: 'la', name: 'LDDS', kind: 'livret' };
   s.accounts = [acc];
   const cou = s.envelopes.find((e) => e.id === 'coussin'); cou.saved = 60000;
-  M.placeHolder(s, 'env:coussin', 'la');
   M.noteBalance(s, acc, 100000, '2026-12-19');
+  M.setAlloc(s, acc, 'env:coussin', 40000);
   let v = M.accountView(s, acc);
-  assert.equal(v.balance, 100000); assert.equal(v.gap, 40000); assert.equal(v.status, 'libre');
-  // l'épargne du mois virée dans le coussin : le solde estimé suit, l'écart ne bouge pas
-  cou.saved += 20000;
+  assert.equal(v.gap, 60000); assert.equal(v.status, 'libre');
+  assert.equal(M.unplacedSavings(s).find((x) => x.key === 'env:coussin').cents, 20000);
+  // livret par défaut : l'épargne du mois virée y arrive toute seule
+  M.placeHolder(s, 'env:coussin', 'la');
+  cou.saved += 20000; M.holderMoved(s, 'env:coussin', 20000);
   v = M.accountView(s, acc);
-  assert.equal(v.balance, 120000); assert.equal(v.gap, 40000);
-  // ranger les 400 € dans le coussin : tout colle
-  M.adjustInAccount(s, acc, 'env:coussin', 40000);
+  assert.equal(v.balance, 120000); assert.equal(v.assigned, 60000);
+  // ranger les 600 € sans but dans le coussin : tout colle
+  M.adjustInAccount(s, acc, 'env:coussin', 60000);
   v = M.accountView(s, acc);
-  assert.equal(v.balance, 120000); assert.equal(v.status, 'ok');
-  // nouveau solde noté plus bas : il manque 200 €
+  assert.equal(v.status, 'ok'); assert.equal(cou.saved, 140000);
+  // nouveau solde plus bas : il manque 200 €, sortis du coussin
   M.noteBalance(s, acc, 100000, '2027-01-05');
-  v = M.accountView(s, acc);
-  assert.equal(v.gap, -20000); assert.equal(v.status, 'manque');
+  assert.equal(M.accountView(s, acc).status, 'manque');
   M.adjustInAccount(s, acc, 'env:coussin', -20000);
   assert.equal(M.accountView(s, acc).status, 'ok');
-  assert.equal(cou.saved, 100000);
-  s.envelopes.find((e) => e.id === 'voyage').saved = 5000;
-  assert.deepEqual(M.unplacedSavings(s).map((x) => x.key), ['env:voyage']);
+  // compte courant : ce qu'il reste pour finir le mois fait partie de ce qui est attendu
+  const cc = { id: 'cc', name: 'Compte courant', kind: 'courant', noted: 70000 };
+  assert.equal(M.accountView(s, cc, 65000).gap, 5000);
+});
+
+test('pas de marge : surplus vers l’épargne, déficit pris sur l’épargne puis sur une enveloppe', () => {
+  const s = st0();
+  M.applySplit(s, M.proposeSplit(s, [], '2026-12', 0), '2026-12');
+  let b = M.budgetBalance(s, '2026-12');
+  assert.equal(b.diff, 0);
+  const t = M.moneyTree(s, [], '2026-12', 0);
+  assert.equal(t.parts.find((p) => p.id === 'marge'), undefined);
+  // une sous-catégorie baisse de 50 € : l'épargne du mois prend 50 € de plus
+  const loisir = s.cats.find((c) => c.fam === 'loisirs' && c.quota >= 5000);
+  loisir.quota -= 5000;
+  b = M.budgetBalance(s, '2026-12');
+  assert.equal(b.savings, s.plan.savings + 5000);
+  assert.equal(M.savingsPlan(s, [], '2026-12', 0).total, s.plan.savings + 5000);
+  // budget qui dépasse le salaire de plus que l'épargne : il manque
+  loisir.quota += 5000 + s.plan.savings + 10000;
+  b = M.budgetBalance(s, '2026-12');
+  assert.equal(b.savings, 0); assert.equal(b.deficit, 10000);
+  M.env(s, 'coussin').saved = 50000;
+  M.coverDeficit(s, '2026-12', 'coussin', 10000);
+  assert.equal(M.budgetBalance(s, '2026-12').deficit, 0);
+  assert.equal(M.env(s, 'coussin').saved, 40000);
+});
+
+test('budget dépassé : la différence est prise où on veut', () => {
+  const s = st0();
+  M.applySplit(s, M.proposeSplit(s, [], '2026-12', 0), '2026-12');
+  const courses = s.cats.find((c) => c.id === 'courses');
+  const ops = [{ id: '1', date: '2026-12-10', cents: courses.quota + 3000, sens: 'out', cat: 'courses' }];
+  const src = M.overspendSources(s, ops, '2026-12', '2026-12-20', 'courses');
+  assert.ok(src.some((x) => x.type === 'save'));
+  const other = src.find((x) => x.type === 'cat');
+  const save0 = M.budgetBalance(s, '2026-12').savings;
+  M.coverOverspend(s, '2026-12', 'courses', [{ type: 'cat', id: other.id, cents: 1000 }, { type: 'save', id: 'save', cents: 2000 }]);
+  const sum = M.monthSummary(s, ops, '2026-12', '2026-12-20');
+  assert.equal(sum.cats.find((c) => c.id === 'courses').left, 0);
+  assert.equal(M.budgetBalance(s, '2026-12').savings, save0 - 2000);
+});
+
+test('tous les X mois, et objectif d’épargne lissé qui se recalcule', () => {
+  const a = { id: 'x', name: 'Ramonage', cents: 12000, due: '2027-02', repeat: 'mois', every: 3, saved: 0, active: true, smooth: true };
+  assert.equal(M.annualStatus(a, '2026-12').monthly, 4000);
+  assert.deepEqual(M.schedule(a, '2026-12', 12).map((x) => x.ym), ['2027-02', '2027-05', '2027-08', '2027-11']);
+  const op = { id: 'o', date: '2027-02-03', cents: 12000, sens: 'out' };
+  M.payAnnual(a, op);
+  assert.equal(a.due, '2027-05');
+  const s = st0();
+  const v = { id: 'voy', kind: 'pot', name: 'Voyage', target: 120000, smooth: true, from: '2027-01', to: '2027-12', saved: 0 };
+  s.envelopes.push(v);
+  assert.equal(M.potMonthly(s, v, '2027-01'), 10000);
+  v.saved = 90000; v.target = 150000; // au bout de 9 mois, objectif relevé
+  assert.equal(M.potMonthly(s, v, '2027-10'), 20000);
 });
 
 test('migration vers le format 3 : dépenses annuelles ajoutées sans rien perdre', () => {
   const old = M.defaultState(new Date('2026-12-01'));
   old.v = 2; delete old.annuals; delete old.flags; delete old.plan.annual; old.profile.salary = 123400;
   const { st } = M.migrateState(old, []);
-  assert.equal(st.v, 7);
+  assert.equal(st.v, 8);
   assert.deepEqual(st.annuals, []);
   assert.equal(st.plan.annual, 0);
   assert.equal(st.profile.salary, 123400);
@@ -292,7 +350,7 @@ test('format 6 : le gaz passe en lissé, les factures déjà ajoutées sortent d
   old.annuals = [{ id: 'g', name: 'Gaz', repeat: 'variable', fixed: 0, active: true, cat: 'gaz', bills: [{ from: '2026-08-01', to: '2026-09-30', cents: 10000, billed: '2026-10-10', paid: true }] }];
   const ops = [{ id: 'b', date: '2026-12-02', cents: 9000, sens: 'out', origin: 'recurrent', cat: 'gaz', billOf: 'g' }];
   const { st, fixed } = M.migrateState(old, ops, new Date('2026-12-20'));
-  assert.equal(st.v, 7);
+  assert.equal(st.v, 8);
   assert.equal(st.annuals[0].smoothFrom, '2026-12');
   assert.equal(ops[0].kind, 'facture');
   assert.ok(fixed.includes(ops[0]));
@@ -311,7 +369,7 @@ test('format 5 : récurrents reliés aux nouvelles sous-catégories, cagnotte du
   old.annuals = [{ id: 'g', name: 'Gaz et électricité', repeat: 'variable', saved: 12000, active: true, bills: [] }];
   const { st } = M.migrateState(old, [], new Date('2026-12-19'));
   const cat = (id) => st.recurrents.find((r) => r.id === id).cat;
-  assert.equal(st.v, 7);
+  assert.equal(st.v, 8);
   assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(cat), ['mobile', 'wifi', 'abonnements', 'loyer', 'factures']);
   assert.equal(st.annuals[0].cat, 'gaz');
   assert.equal(st.annuals[0].autoFrom, '2026-12');
@@ -334,7 +392,7 @@ test('format 4 : trois familles, rien ne se perd', () => {
   const ops = [{ id: '1', date: '2026-11-03', cents: 4500, sens: 'out', cat: 'imprevus' }, { id: '2', date: '2026-11-04', cents: 3000, sens: 'out', cat: 'c-x' }];
   const { st } = M.migrateState(old, ops);
   const fam = (id) => st.cats.find((c) => c.id === id)?.fam;
-  assert.equal(st.v, 7);
+  assert.equal(st.v, 8);
   assert.equal(fam('courses'), 'oblig');
   assert.equal(fam('sorties'), 'loisirs');
   assert.equal(fam('cadeaux'), 'loisirs');
