@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -523,9 +523,8 @@ function alerts() {
   for (const p of M.catPace(ST, OPS, td)) {
     const c = p.cat;
     if (p.why === 'over') {
-      const f = fix && fix.over.id === c.id && fix.from ? fix : null;
-      out.push({ key: 'cat:' + c.id, level: 'bad', title: `${c.name} : budget dépassé de ${euro(c.spent - c.quota)}`, text: f ? `On les prend sur ${f.from.name}, où il reste ${euro(f.from.left)} ?` : `${euro(c.spent)} dépensés pour ${euro(c.quota)} prévus.`,
-        btn: f ? `Oui, prendre sur ${f.from.name}` : 'Voir', act: f ? () => moveQuota(f.over.id, f.from.id, f.need) : () => go('cat', { id: c.id }) });
+      out.push({ key: 'cat:' + c.id, level: 'bad', title: `${c.name} : budget dépassé de ${euro(c.spent - c.quota)}`, text: `${euro(c.spent)} dépensés pour ${euro(c.quota)} prévus. Prendre la différence sur quoi ?`,
+        btn: 'Choisir où la prendre', act: () => go('equilibrer', { id: c.id }) });
     } else if (p.why === 'almost') out.push({ key: 'cat:' + c.id, level: 'warn', title: `${c.name} : ${p.pct} % du budget utilisé`, text: `Il reste ${euro(c.left)} jusqu’à la fin du mois.`, btn: 'Voir', act: () => go('cat', { id: c.id }) });
     else if (p.why === 'fast') out.push({ key: 'cat:' + c.id, level: 'warn', title: `${c.name} : ça part vite`, text: `${p.pct} % du budget déjà utilisé, alors qu’on n’est qu’au ${dd(td)}. Il reste ${euro(c.left)}.`, btn: 'Voir', act: () => go('cat', { id: c.id }) });
     else out.push({ key: 'cat:' + c.id, level: 'info', title: `${c.name} : beaucoup de paiements`, text: `${p.n} paiements ce mois-ci, d’habitude ${p.usual}. Pour l’instant ${euro(c.spent)} sur ${euro(c.quota)}.`, btn: 'Voir', act: () => go('cat', { id: c.id }) });
@@ -538,6 +537,8 @@ function alerts() {
       text: u.monthOnly ? `${euro(u.cents)}${u.smooth ? (u.advance ? `, lissée : ton compte avancera ${euro(u.advance)}, remboursés par les mois suivants` : ', lissée : sa cagnotte est prête') : u.missing ? `, il manque ${euro(u.missing)} dans sa cagnotte` : ', sa cagnotte est prête'}.` : `${u.label} : ${u.approx ? 'environ ' : ''}${euro(u.cents)} ${u.approx ? 'vers' : ''} le ${dd(u.date)}. ${(() => { const a = annualById(u.annual); const r = a ? M.smoothReserve(a, u.date.slice(0, 7), { withPredicted: true }) + u.cents : 0; return a ? (r >= u.cents ? ` Ta réserve lissée la couvre (${euro(r)}).` : ` Ta réserve lissée n’aura que ${euro(Math.max(0, r))} : le compte avancera ${euro(u.cents - Math.max(0, r))}.`) : ''; })()}`,
       btn: 'Voir', act: () => go('annuelEdit', { id: u.annual }) });
   }
+  const bal = M.budgetBalance(ST, ym, taxNow().monthly);
+  if (bal.deficit > 0 && sum.freeQuota > 0) out.push({ key: 'deficit:' + ym, level: 'bad', title: `Ton budget dépasse ton salaire de ${euro(bal.deficit)}`, text: 'L’épargne du mois est déjà à zéro. Où prendre ce qui manque ?', btn: 'Choisir', act: () => go('manque') });
   const rank = { bad: 0, warn: 1, info: 2 };
   return out.filter((x) => !snoozed('al:' + x.key)).sort((a, b) => rank[a.level] - rank[b.level]);
 }
@@ -579,6 +580,7 @@ async function saveLeftover(ym, cents) {
   const e = id && M.env(ST, id);
   if (!e) return;
   e.saved = (e.saved || 0) + cents;
+  M.holderMoved(ST, 'env:' + e.id, cents);
   const mo = ST.months[ym] = ST.months[ym] || {};
   mo.extraSaved = (mo.extraSaved || 0) + cents;
   if (ym < thisMonth()) mo.closed = true;
@@ -651,9 +653,10 @@ function donut(v, size = 92) {
 }
 const sliceCol = (i) => `var(${SLICE[i % SLICE.length]})`;
 function accStatus(v) {
-  if (v.status === 'ok') return h('p', { class: 'acst ok' }, '✓ Ça colle : chaque euro de ce livret a un but.');
-  if (v.status === 'libre') return h('p', { class: 'acst warn' }, `${euro(v.gap)} sur ce livret ne sont rangés dans aucune enveloppe.`);
-  return h('p', { class: 'acst bad' }, `L’app compte ${euro(-v.gap)} de plus que ce qu’il y a sur ce livret.`);
+  const cc = v.acc.kind === 'courant';
+  if (v.status === 'ok') return h('p', { class: 'acst ok' }, cc ? '✓ Ça colle avec ce que l’app attend.' : '✓ Ça colle : chaque euro de ce livret a un but.');
+  if (v.status === 'libre') return h('p', { class: 'acst warn' }, cc ? `${euro(v.gap)} de plus que prévu.` : `${euro(v.gap)} sans but sur ce livret.`);
+  return h('p', { class: 'acst bad' }, cc ? `Il manque ${euro(-v.gap)} : un paiement oublié ?` : `Tu as attribué ${euro(-v.gap)} de plus que ce qu’il y a.`);
 }
 function livretsBlock() {
   const accs = ST.accounts || [];
@@ -662,7 +665,7 @@ function livretsBlock() {
       h('p', { class: 'muted' }, 'Note le solde de tes livrets (Livret A, Livret Jeune…). L’app te montre à quoi sert chaque euro, et vérifie que ses comptes collent avec ta banque.'),
       h('button', { class: 'secondary', onclick: () => go('livretNew') }, '+ Ajouter un livret'));
   }
-  const views = accs.map((a) => M.accountView(ST, a));
+  const views = accs.map(accView);
   const unplaced = M.unplacedSavings(ST);
   const total = views.reduce((t, v) => t + v.balance, 0);
   const stale = accs.filter((a) => !a.notedAt || M.daysBetween(a.notedAt, today()) > 30);
@@ -673,10 +676,10 @@ function livretsBlock() {
       h('span', { class: 'acc-txt' },
         h('span', { class: 'between' }, h('strong', null, v.acc.name), h('span', { class: 'amt' }, euro(v.balance))),
         h('span', { class: 'acc-leg' }, v.slices.slice(0, 4).map((x, i) => h('span', null, h('i', { style: `background:${sliceCol(i)}` }), `${shortName(x.label, 16)} ${Math.round((x.cents / Math.max(1, v.balance)) * 100)} %`)),
-          v.gap > 99 ? h('span', null, h('i', { style: 'background:var(--line)' }), `pas rangé ${Math.round((v.gap / Math.max(1, v.balance)) * 100)} %`) : null),
+          v.gap > 99 ? h('span', null, h('i', { style: 'background:var(--line)' }), `sans but ${Math.round((v.gap / Math.max(1, v.balance)) * 100)} %`) : null),
         accStatus(v)),
       icon('chev', 18))),
-    unplaced.length ? h('p', { class: 'small' }, `Épargne pas encore rangée dans un livret : ${unplaced.map((x) => `${x.label} ${euro(x.cents)}`).join(', ')}. Touche un livret pour l’y ranger.`) : null,
+    unplaced.length ? h('p', { class: 'small' }, `Épargne pas encore rangée dans un livret : ${unplaced.map((x) => `${x.label} ${euro(x.cents)}`).join(', ')}. Ouvre l’enveloppe dans Épargne pour la placer.`) : null,
     stale.length ? h('p', { class: 'small warn-txt' }, `Solde à mettre à jour : ${stale.map((a) => a.name).join(', ')} (noté il y a plus d’un mois).`) : null,
     h('button', { class: 'link', onclick: () => go('livretNew') }, '+ Ajouter un livret'));
 }
@@ -907,7 +910,7 @@ async function classify(op, catId, note) {
   if (op.cents > 0 && cat.fam === 'loisirs' && pot && (pot.saved || 0) >= op.cents && M.isUnusual(OPS, op)) {
     const r = await ask('C’était prévu ?', `${euro(op.cents, true)}, c’est plus de 2 fois ta dépense habituelle en ${cat.name}.`,
       [{ label: 'Oui, c’était prévu', value: 'ok' }, { label: `Non : le payer avec mon épargne « ${pot.name} »`, value: 'pot', kind: 'secondary' }]);
-    if (r === 'pot') { M.payFromEnvelope(pot, op); await saveOps([op]); await saveState(); toast(`Payé avec ${pot.name}. Ton budget n’est pas touché.`); afterClassify(wasNew); return; }
+    if (r === 'pot') { M.payFromEnvelope(pot, op, ST); await saveOps([op]); await saveState(); toast(`Payé avec ${pot.name}. Ton budget n’est pas touché.`); afterClassify(wasNew); return; }
   }
   const s = summary(op.date.slice(0, 7)).cats.find((c) => c.id === op.cat);
   if (s && s.quota) toast(s.light === 'ok' ? `${s.name} : il reste ${euro(s.left)}` : s.light === 'warn' ? `${s.name} : attention, ${s.pct}\u00a0% du budget` : `${s.name} : dépassé de ${euro(-s.left)}`);
@@ -1016,6 +1019,9 @@ S.ajout = ({ sens = 'out' }) => {
   const debtBox = h('label', { hidden: true }, 'Qui te rembourse ?', debtSel);
   const amt = h('input', { class: 'amount', id: 'amt', inputmode: 'decimal', placeholder: '0 €', 'aria-label': 'Montant en euros', autocomplete: 'off' });
   const date = h('input', { type: 'date', id: 'date', value: today(), max: today() });
+  // la sous-catégorie se choisit ici : le paiement compte tout de suite dans le budget et « Il te reste »
+  const catSel = catSelect('acat', M.quickCats(ST, OPS)[0] || 'courses');
+  catSel.prepend(h('option', { value: '' }, 'Je la choisirai plus tard'));
   return [
     backBar(prevLabel()),
     ...title(isIn ? 'Une entrée d’argent' : 'Un paiement à la main', isIn ? 'Salaire, virement reçu, remboursement : tout ce qui arrive sur un de tes comptes.' : 'Achat en ligne, virement, espèces, oubli : l’app vérifie que ce n’est pas un doublon.'),
@@ -1026,10 +1032,12 @@ S.ajout = ({ sens = 'out' }) => {
     h('label', null, 'Date', date),
     isIn ? h('div', null, h('p', { class: 'muted', style: 'margin-bottom:8px' }, 'C’est quoi ?'), chips) : null,
     isIn ? debtBox : null,
-    h('button', { onclick: () => (isIn ? addIncome(amt, date, kind, debtSel) : addExpense(amt, date)) }, 'Ajouter'),
+    !isIn ? h('label', null, 'Catégorie', catSel) : null,
+    !isIn ? h('button', { class: 'link', onclick: () => addExpense(amt, date, null, true) }, 'Autre chose : dépense annuelle, payée avec mon épargne, avance…') : null,
+    h('button', { onclick: () => (isIn ? addIncome(amt, date, kind, debtSel) : addExpense(amt, date, catSel.value)) }, 'Ajouter'),
   ];
 };
-async function addExpense(amtEl, dateEl) {
+async function addExpense(amtEl, dateEl, catId = null, more = false) {
   const cents = parseAmount(amtEl.value || '');
   const date = dateEl.value;
   if (!cents || cents <= 0 || !date) return toast('Indique un montant et une date.');
@@ -1040,8 +1048,13 @@ async function addExpense(amtEl, dateEl) {
     if (same !== false) { toast('Rien ajouté : c’était le même.'); return back(); }
   }
   const op = { id: uid(), date, cents, sens: 'out', origin: 'manuel', createdAt: new Date().toISOString() };
+  if (catId && !more) { op.cat = catId; op.kind = 'depense'; }
   await saveOps([op]);
-  replace('classer', { id: op.id });
+  if (!op.cat) return replace('classer', { id: op.id });
+  const f = flowNow();
+  const c = M.catById(ST, catId);
+  toast(`Ajouté : ${euro(cents, true)} en ${c ? c.name : 'dépense'}. Il te reste ${euro(f.reste)} pour finir le mois.`);
+  nav.stack = nav.stack.filter((x) => x.name !== 'ajout'); render();
 }
 async function addIncome(amtEl, dateEl, kind, debtSel) {
   const cents = parseAmount(amtEl.value || '');
@@ -1099,6 +1112,15 @@ S.paiements = () => {
       h('h2', null, li.added ? plural(li.added, 'nouveau paiement', 'nouveaux paiements') : 'Aucun nouveau paiement'),
       h('p', { class: 'muted' }, 'Seuls la date et le montant arrivent dans l’app. Les paiements déjà récupérés sont ignorés.'),
       pend ? h('button', { class: 'strong inline', onclick: () => go('classer') }, `Classer (${pend})`) : null) : null,
+    (() => {
+      const ym = thisMonth();
+      const list = OPS.filter((o) => o.date.startsWith(ym) && !o.ignored && o.sens === 'out').sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
+      return h('section', { class: 'card' },
+        h('div', { class: 'between' }, h('h2', null, `Ce mois-ci : ${plural(list.length, 'paiement', 'paiements')}`), h('span', { class: 'amt' }, euro(list.reduce((t, o) => t + o.cents, 0)))),
+        list.length ? h('ul', { class: 'list' }, list.slice(0, 15).map((o) => item(frDate(o.date), catLabel(o) || 'à classer', euro(o.cents, true), () => go('op', { id: o.id })))) : h('p', { class: 'small' }, 'Aucun paiement ce mois-ci.'),
+        list.length > 15 ? h('button', { class: 'link', onclick: () => go('historique', { ym }) }, `Voir les ${list.length}`) : null,
+        h('button', { onclick: () => go('ajout', { sens: 'out' }) }, '+ Ajouter un paiement à la main'));
+    })(),
     h('section', { class: 'card' },
       h('h2', null, `Point de la semaine : ${plural(week.length, 'paiement enregistré', 'paiements enregistrés')}. Il en manque ?`),
       h('p', { class: 'muted' }, 'Compare avec l’app de ta banque (tes deux comptes), puis ajoute un virement, un prélèvement ou des espèces.'),
@@ -1269,9 +1291,8 @@ S.budget = () => {
     famCard('loisirs', sum.loisirs, sum.famLoisirs, ym, isNow, statusTxt),
     sum.pending ? h('button', { class: 'secondary', onclick: () => go('classer') }, `À classer : ${euro(sum.pending, true)}`) : null,
     fix ? h('section', { class: 'todo' },
-      h('p', { class: 't' }, fix.from ? `${fix.over.name} a dépassé de ${euro(fix.need)}. On les prend sur ${fix.from.name}, où il reste ${euro(fix.from.left)} ?` : `${fix.over.name} a dépassé de ${euro(fix.need)}.`),
-      fix.from ? h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => moveQuota(fix.over.id, fix.from.id, fix.need) }, 'Oui'),
-        h('button', { class: 'link', onclick: () => snooze('fix:' + fix.over.id) }, 'Plus tard')) : null) : null,
+      h('p', { class: 't' }, `${fix.over.name} : budget dépassé de ${euro(fix.need)}. Prendre la différence sur quoi ?`),
+      h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => go('equilibrer', { id: fix.over.id }) }, 'Choisir'))) : null,
     h('section', { class: 'card famcard' },
       h('button', { class: 'plain', onclick: () => { nav.tab = 'epargne'; nav.stack = []; render(); } },
         h('div', { class: 'between' }, h('span', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor('epargne')}` }), C.EPARGNE.name), icon('chev', 18)),
@@ -1388,7 +1409,7 @@ const recNames = (catId) => {
   const n = [...ST.recurrents.filter((r) => r.cat === catId && r.active).map((r) => r.label), ...M.activeAnnuals(ST).filter((a) => a.repeat === 'variable' && M.billCat(ST, a) === catId).map((a) => a.name + ' (variable)')];
   return n.length ? '↻ ' + n.join(', ') : null;
 };
-const envKindTxt = (e) => (e.kind === 'pot' ? (e.monthly ? `${euro(e.monthly)} par mois` : 'pas de montant par mois') : e.kind === 'coussin' ? '3 mois d’obligatoire' : e.kind === 'invest' ? 'quand le coussin est plein' : e.kind === 'projet' ? 'projet daté' : null);
+const envKindTxt = (e) => (e.kind === 'pot' && e.smooth && e.target ? `objectif ${euro(e.target)} lissé · ${euro(M.potMonthly(ST, e, thisMonth()))} par mois` : e.kind === 'pot' ? (e.monthly ? `${euro(e.monthly)} par mois` : 'pas de montant par mois') : e.kind === 'coussin' ? '3 mois d’obligatoire' : e.kind === 'invest' ? 'quand le coussin est plein' : e.kind === 'projet' ? 'projet daté' : null);
 S.catEdit = ({ id, fam: famPreset }) => {
   const c = M.catById(ST, id) || { name: '', fam: famPreset || 'loisirs', quota: 0, w: 0, color: C.COLORS[ST.cats.length % C.COLORS.length] };
   const name = h('input', { id: 'cn', value: c.name, maxlength: '30' });
@@ -1416,6 +1437,71 @@ S.catEdit = ({ id, fam: famPreset }) => {
       for (const r of ST.recurrents) if (r.cat === id) r.cat = 'autre';
       await saveState(); nav.stack = nav.stack.filter((s) => !(s.name === 'cat' && s.params.id === id)); back();
     } }, 'Supprimer') : null,
+  ];
+};
+
+// ---------- budget dépassé : d'où prendre la différence ----------
+S.equilibrer = ({ id }) => {
+  const ym = thisMonth();
+  const c = summary(ym).cats.find((x) => x.id === id);
+  if (!c) return [backBar(prevLabel()), h('p', null, 'Catégorie introuvable.')];
+  const need = Math.max(0, c.spent - c.quota);
+  if (!need) return [backBar(prevLabel()), ...title(c.name, 'Pas de dépassement : rien à équilibrer.')];
+  const src = M.overspendSources(ST, OPS, ym, today(), id, taxNow().monthly);
+  // proposition : les loisirs d'abord, puis l'épargne du mois, puis l'épargne déjà faite
+  const order = (x) => (x.type === 'cat' ? (x.fam === 'loisirs' ? 0 : 1) : x.type === 'save' ? 2 : 3);
+  src.sort((a, b) => order(a) - order(b) || b.max - a.max);
+  let left = need;
+  const val = {};
+  for (const x of src) { const v = Math.min(x.max, left); val[x.type + x.id] = v; left -= v; }
+  const restEl = h('p', { class: 'msg' });
+  const outs = {};
+  const upd = () => {
+    const tot = Object.values(val).reduce((t, v) => t + v, 0);
+    for (const [k, el] of Object.entries(outs)) el.textContent = euro(val[k]);
+    const r = need - tot;
+    restEl.className = 'msg ' + (r === 0 ? 'ok' : r > 0 ? 'warn' : 'bad');
+    restEl.textContent = r === 0 ? `Les ${euro(need)} sont couverts.` : r > 0 ? `Encore ${euro(r)} à trouver.` : `C’est ${euro(-r)} de trop : baisse un curseur.`;
+  };
+  const rows = src.map((x) => {
+    const k = x.type + x.id;
+    const max = Math.min(x.max, need);
+    const r = h('input', { type: 'range', min: '0', max: String(Math.round(max / 100)), step: '1', value: String(Math.round(val[k] / 100)), 'aria-label': x.label });
+    r.addEventListener('input', () => { val[k] = Math.min(max, Number(r.value) * 100); upd(); });
+    outs[k] = h('span', { class: 'amt' });
+    return h('div', { class: 'slide' },
+      h('div', { class: 'between' }, h('span', null, x.label, h('span', { class: 'sub' }, x.type === 'cat' ? `il y reste ${euro(x.max)}` : x.type === 'save' ? `${euro(x.max)} prévus ce mois-ci` : `${euro(x.max)} de côté`)), outs[k]), r);
+  });
+  setTimeout(upd, 0);
+  return [
+    backBar(prevLabel()),
+    ...title(`${c.name} : ${euro(need)} de plus que prévu`, `${euro(c.spent)} dépensés pour ${euro(c.quota)} prévus en ${M.monthName(ym)}. Fais glisser les curseurs pour dire d’où prendre la différence.`),
+    src.length ? h('section', { class: 'card' }, rows, restEl) : h('p', { class: 'muted' }, 'Rien où la prendre ce mois-ci : elle sera prise sur ton compte.'),
+    src.length ? h('button', { onclick: async () => {
+      const picks = src.map((x) => ({ type: x.type, id: x.id, cents: val[x.type + x.id] || 0 }));
+      const tot = picks.reduce((t, p) => t + p.cents, 0);
+      if (tot > need) return toast('C’est trop : baisse un curseur.');
+      M.coverOverspend(ST, ym, id, picks);
+      await saveState(); toast(tot === need ? 'Équilibré.' : `${euro(tot)} déplacés. Il reste ${euro(need - tot)} de dépassement.`); back();
+    } }, 'Valider') : null,
+  ];
+};
+/** Le budget du mois dépasse le salaire et l'épargne du mois est à zéro : où prendre le manque ? */
+S.manque = () => {
+  const ym = thisMonth();
+  const bal = M.budgetBalance(ST, ym, taxNow().monthly);
+  const envs = ST.envelopes.filter((e) => e.kind !== 'impots' && (e.saved || 0) > 0);
+  return [
+    backBar(prevLabel()),
+    ...title(bal.deficit ? `Il manque ${euro(bal.deficit)} ce mois-ci` : 'Rien ne manque', bal.deficit ? 'Tes sous-catégories, tes impôts et tes dépenses annuelles prévus dépassent ton salaire, et l’épargne du mois est déjà à zéro.' : 'Ton salaire couvre tout ce qui est prévu ce mois-ci.'),
+    bal.deficit ? [
+      envs.length ? h('section', { class: 'card' }, h('h3', null, 'Le prendre sur mon épargne'),
+        h('ul', { class: 'list' }, envs.map((e) => item(e.name, `${euro(e.saved)} de côté`, euro(Math.min(e.saved, bal.deficit)), async () => {
+          const c = M.coverDeficit(ST, ym, e.id, bal.deficit);
+          await saveState(); toast(`${euro(c)} pris sur « ${e.name} ».`); render(true);
+        })))) : h('p', { class: 'muted' }, 'Pas d’épargne de côté pour l’instant.'),
+      h('button', { class: 'secondary', onclick: () => { nav.tab = 'budget'; nav.stack = []; render(); } }, 'Baisser plutôt une sous-catégorie'),
+    ] : h('button', { onclick: back }, 'Retour'),
   ];
 };
 
@@ -1452,7 +1538,7 @@ S.repartition = () => {
       h('ul', { class: 'list' }, lines.filter(([l, v]) => v > 0 || l === 'Épargne' || l === 'Loisirs').map(([l, v, sub, fn]) => item(l, sub, euro(v), fn))),
       split.annualNeed > split.annualSave ? h('p', { class: 'msg warn' }, `Tes dépenses annuelles demanderaient ${euro(split.annualNeed)} ce mois-ci : le salaire ne suffit pas pour tout. Les plus urgentes passent d’abord, les autres sont « à rattraper ».`) : null,
       split.annual > 0 && split.savings < Math.round(split.salary * 0.2 / 1000) * 1000 ? h('p', { class: 'small' }, 'Tes dépenses annuelles passent avant l’épargne ce mois-ci : une facture datée ne peut pas attendre.') : null,
-      left > 0 ? h('p', { class: 'small' }, `Il reste ${euro(left)} non attribués : ils restent sur ton compte, en marge de sécurité.`) : null),
+      h('p', { class: 'small' }, left < 0 ? `Il manque ${euro(-left)} : tout ce qui est prévu dépasse ton salaire.` : 'Chaque euro du salaire a une place : ce qui reste après les dépenses va dans ton épargne.')),
     split.salary ? h('section', { class: 'card tree-card' }, h('h3', null, 'En image'), sankey(previewTree(split, ym, tp.monthly), { onNode: explainNode })) : null,
     Object.entries(C.FAMILIES).map(([fam, f]) => h('details', { class: 'card' }, h('summary', null, 'Détail : ' + f.name),
       h('ul', { class: 'list' }, ST.cats.filter((c) => c.fam === fam).map((c) => item(c.name, M.recMonthly(ST, c.id) ? 'paiement fixe' : null, euro(split.quotas[c.id] ?? c.quota ?? 0)))))),
@@ -1608,7 +1694,7 @@ S.epargne = () => {
         transferPlan(plan.parts) || h('p', { class: 'small' }, 'Fais un virement vers ton livret (ou ton placement), puis touche « C’est fait ».'),
         h('button', { onclick: async () => {
           for (const p of plan.parts) {
-            if (p.annual) { const a = annualById(p.annual); if (a) a.saved = (a.saved || 0) + p.cents; } else M.env(ST, p.id).saved += p.cents;
+            if (p.annual) { const a = annualById(p.annual); if (a) { a.saved = (a.saved || 0) + p.cents; M.holderMoved(ST, 'ann:' + a.id, p.cents); } } else { M.env(ST, p.id).saved += p.cents; M.holderMoved(ST, 'env:' + p.id, p.cents); }
           }
           ST.months[ym] = { ...mo, saved: true, savedTotal: plan.total, savedParts: plan.parts };
           await saveState(); toast('Bravo ! Ton épargne avance.'); render(true);
@@ -1619,7 +1705,7 @@ S.epargne = () => {
       const target = e.kind === 'coussin' ? (e.target || plan.cushionTarget) : e.kind === 'impots' ? Math.max(0, tp.current.reduce((s, r) => s + Math.max(0, r.solde), 0)) : e.target || 0;
       const sub = e.kind === 'coussin' ? 'Garde-le disponible, sur un livret.' : e.kind === 'impots' ? 'Pour le solde d’impôt de l’an prochain.'
         : e.kind === 'invest' ? (plan.cushionPct >= 100 ? 'Ton coussin est plein : tu peux investir.' : 'Commence quand le coussin est plein.')
-          : e.kind === 'pot' ? (e.monthly ? `${euro(e.monthly)} par mois. Pour payer quand il le faut.` : 'Pas de montant par mois. Touche pour en mettre un.')
+          : e.kind === 'pot' && e.smooth && e.target ? `Objectif ${euro(e.target)} lissé jusqu’en ${M.monthName(e.to, true)} : ${euro(M.potMonthly(ST, e, ym))} par mois.` : e.kind === 'pot' ? (e.monthly ? `${euro(e.monthly)} par mois. Pour payer quand il le faut.` : 'Pas de montant par mois. Touche pour en mettre un.')
           : `${e.date ? cap(M.monthName(e.date.slice(0, 7), true)) + ' · ' : ''}${euro(M.projectMonthly(e, ym))} par mois.`;
       return h('button', { class: 'card', style: 'text-align:left;color:var(--ink);font-weight:400;border-radius:var(--radius)', onclick: () => go(e.kind === 'impots' ? 'impots' : 'env', { id: e.id }) },
         h('div', { class: 'between' }, h('strong', null, e.name), h('span', { class: 'amt' }, target ? `${euro(e.saved)} / ${euro(target)}` : euro(e.saved))),
@@ -1627,7 +1713,7 @@ S.epargne = () => {
         h('span', { class: 'small' }, sub));
     }),
     h('div', { class: 'row' }, h('button', { class: 'secondary', onclick: () => go('potNew') }, '+ Sous-catégorie'), h('button', { class: 'secondary', onclick: () => go('projetNew') }, '+ Projet daté')),
-    (ST.accounts || []).length ? h('section', { class: 'card' }, h('h3', null, 'Mes livrets'), h('ul', { class: 'list' }, ST.accounts.map((a) => { const v = M.accountView(ST, a); return item(a.name, v.status === 'ok' ? 'Tout colle ✓' : v.status === 'libre' ? `${euro(v.gap)} pas rangés` : `il manque ${euro(-v.gap)}`, euro(v.balance), () => go('livret', { id: a.id })); })),
+    (ST.accounts || []).length ? h('section', { class: 'card' }, h('h3', null, 'Mes livrets'), h('ul', { class: 'list' }, ST.accounts.map((a) => { const v = accView(a); return item(a.name, v.status === 'ok' ? 'Tout colle ✓' : v.status === 'libre' ? `${euro(v.gap)} pas rangés` : `il manque ${euro(-v.gap)}`, euro(v.balance), () => go('livret', { id: a.id })); })),
       h('button', { class: 'link', onclick: () => go('livretNew') }, '+ Ajouter un livret'))
       : h('button', { class: 'link', onclick: () => go('livretNew') }, '+ Noter mes livrets (Livret A, Livret Jeune…)'),
     h('button', { class: 'link', onclick: () => go('cats') }, 'Gérer mes catégories (obligatoire, loisirs, épargne)'),
@@ -1637,6 +1723,33 @@ S.epargne = () => {
       h('button', { class: 'link', onclick: () => go('attente') }, `Avances et prêts${tot.open.length ? ` · on me doit ${euro(tot.owed)}, je dois ${euro(tot.owe)}` : ''}`)),
   ];
 };
+/** Objectif lissé changé : le montant par mois des mois restants est recalculé, et on demande d'où prendre la différence. */
+async function changePotTarget(e) {
+  const ym = thisMonth();
+  const c = await askAmount('Nouvel objectif', `Aujourd’hui : ${euro(e.target)}, dont ${euro(e.saved || 0)} déjà mis de côté. Le montant par mois des mois restants sera recalculé.`, (e.target / 100).toLocaleString('fr-FR'));
+  if (!c) return;
+  const before = M.potMonthly(ST, e, ym);
+  e.target = c;
+  const after = M.potMonthly(ST, e, ym);
+  const diff = after - before;
+  if (diff > 0) {
+    const loisirs = ST.cats.filter((x) => x.fam === 'loisirs' && (x.quota || 0) >= diff);
+    const pots = ST.envelopes.filter((x) => x.id !== e.id && x.kind === 'pot' && !x.smooth && (x.monthly || 0) >= diff);
+    const r = await ask(`${euro(after)} par mois au lieu de ${euro(before)}`, `D’où prendre les ${euro(diff)} de plus chaque mois ?`, [
+      { label: 'Sur le reste de mon épargne (coussin, investir…)', value: 'rest' },
+      ...loisirs.map((x) => ({ label: `Sur mes loisirs : ${x.name} (${euro(x.quota)}/mois)`, value: 'cat:' + x.id, kind: 'secondary' })),
+      ...pots.map((x) => ({ label: `Sur mon épargne « ${x.name} » (${euro(x.monthly)}/mois)`, value: 'pot:' + x.id, kind: 'secondary' })),
+    ]);
+    if (r && r.startsWith('cat:')) { const x = M.catById(ST, r.slice(4)); x.quota -= diff; }
+    else if (r && r.startsWith('pot:')) { const x = M.env(ST, r.slice(4)); x.monthly -= diff; }
+    await saveState();
+    toast(`${e.name} : ${euro(after)} par mois jusqu’en ${M.monthName(e.to, true)}.`);
+  } else {
+    await saveState();
+    toast(diff < 0 ? `${euro(-diff)} de moins par mois : ils vont au reste de ton épargne.` : 'C’est noté.');
+  }
+  render(true);
+}
 S.env = ({ id }) => {
   const e = M.env(ST, id);
   if (!e) return [backBar(prevLabel()), h('p', null, 'Enveloppe supprimée.')];
@@ -1647,7 +1760,8 @@ S.env = ({ id }) => {
   const move = async (sign) => {
     const c = await askAmount(sign > 0 ? 'Combien as-tu ajouté ?' : 'Combien as-tu retiré ?', null);
     if (!c) return;
-    e.saved = Math.max(0, e.saved + sign * c); await saveState(); render(true);
+    const before = e.saved || 0;
+    e.saved = Math.max(0, before + sign * c); M.holderMoved(ST, 'env:' + e.id, e.saved - before); await saveState(); render(true);
   };
   return [
     backBar(prevLabel()),
@@ -1660,19 +1774,30 @@ S.env = ({ id }) => {
       e.kind === 'coussin' ? h('p', { class: 'muted' }, rich(`Cible : 3 mois de dépenses obligatoires. Place-le sur un [livret A] ou un [LDDS].`)) : null),
     h('section', { class: 'card' }, h('h3', null, adv.where), h('p', null, rich(adv.text))),
     h('div', { class: 'row' }, h('button', { class: 'secondary', onclick: () => move(1) }, 'J’ai ajouté'), h('button', { class: 'secondary', onclick: () => move(-1) }, 'J’ai retiré')),
-    accountLine('env:' + e.id, e.name),
     e.kind === 'coussin' || e.kind === 'projet' ? h('button', { class: 'link', onclick: async () => {
       const c = await askAmount('Montant visé', e.kind === 'coussin' ? `Proposé : ${euro(plan.cushionTarget)} (3 mois d’obligatoires).` : null, target ? (target / 100).toLocaleString('fr-FR') : '');
       if (c) { e.target = c; await saveState(); render(true); }
     } }, 'Changer le montant visé') : null,
-    e.kind === 'pot' ? h('button', { class: 'link', onclick: async () => {
+    e.kind === 'pot' && e.smooth && e.target ? h('section', { class: 'card' },
+      h('h3', null, 'Objectif lissé'),
+      h('p', null, `${euro(e.target)} d’ici ${M.monthName(e.to, true)} : ${euro(M.potMonthly(ST, e, ym))} par mois${M.monthsBetween(ym, e.to) >= 0 ? `, encore ${plural(M.monthsBetween(ym, e.to) + 1, 'mois', 'mois')}` : ''}.`),
+      h('button', { class: 'secondary', onclick: () => changePotTarget(e) }, 'Changer l’objectif'),
+      h('button', { class: 'link', onclick: async () => { e.smooth = false; e.monthly = M.potMonthly(ST, e, ym); await saveState(); render(true); } }, 'Ne plus lisser (montant fixe par mois)')) : null,
+    e.kind === 'pot' && !e.smooth ? h('button', { class: 'link', onclick: async () => {
+      const t = e.target || await askAmount('Montant visé', 'Il sera divisé sur les 12 prochains mois.', '');
+      if (!t) return;
+      Object.assign(e, { target: t, smooth: true, from: ym, to: M.addMonths(ym, 11) });
+      await saveState(); render(true);
+    } }, 'Lisser l’objectif sur l’année') : null,
+    e.kind === 'pot' && !e.smooth ? h('button', { class: 'link', onclick: async () => {
       const c = await askAmount('Combien mettre de côté chaque mois ?', 'Mets 0 pour ne rien y ajouter chaque mois.', e.monthly ? (e.monthly / 100).toLocaleString('fr-FR') : '', { zero: true });
       if (typeof c === 'number') { e.monthly = c || 0; await saveState(); render(true); }
     } }, e.monthly ? `Changer le montant par mois (${euro(e.monthly)})` : 'Mettre un montant par mois') : null,
-    e.kind === 'pot' ? h('button', { class: 'link', onclick: async () => {
+    e.kind === 'pot' && !e.smooth ? h('button', { class: 'link', onclick: async () => {
       const c = await askAmount('Montant visé (facultatif)', 'Une fois atteint, l’app arrête d’y ajouter.', e.target ? (e.target / 100).toLocaleString('fr-FR') : '');
       if (c) { e.target = c; await saveState(); render(true); }
     } }, 'Changer le montant visé') : null,
+    accountLine('env:' + e.id, e.name),
     h('button', { class: 'link', onclick: async () => {
       const n = await askText('Nom de cette épargne', e.name);
       if (n) { e.name = n.slice(0, 30); await saveState(); render(true); }
@@ -1689,26 +1814,59 @@ S.env = ({ id }) => {
 };
 // ---------- livrets ----------
 const accById = (id) => (ST.accounts || []).find((a) => a.id === id);
-/** Choisir le livret où est rangé l'argent d'une enveloppe ou d'une cagnotte. */
+const accView = (acc) => M.accountView(ST, acc, acc.kind === 'courant' ? Math.max(0, flowNow().reste) : 0);
+const holderName = (key) => (M.holderByKey(ST, key) || { label: '?' }).label;
+/** Choisir le livret par défaut d'une enveloppe : celui où arrive son épargne du mois. */
 async function pickAccount(key, label) {
   const x = M.holderByKey(ST, key);
   if (!x) return;
-  const accs = ST.accounts || [];
-  const r = await ask(`Où est l’argent de « ${label} » ?`, accs.length ? 'Son argent est déjà sur ce livret : son solde ne change pas, mais l’app saura à quoi il sert.' : 'Ajoute d’abord un livret.',
-    [...accs.map((a) => ({ label: a.name, value: a.id, kind: a.id === x.h.account ? undefined : 'secondary' })), x.h.account ? { label: 'Nulle part pour l’instant', value: '-', kind: 'secondary' } : null, { label: '+ Nouveau livret', value: '+', kind: 'link' }, { label: 'Annuler', value: null, kind: 'link' }].filter(Boolean));
+  const accs = (ST.accounts || []).filter((a) => a.kind !== 'courant');
+  const r = await ask(`Où vire-t-on l’épargne de « ${label} » ?`, accs.length ? 'Chaque mois, ce que tu mets de côté pour elle arrive sur ce livret : l’app le suit toute seule.' : 'Ajoute d’abord un livret.',
+    [...accs.map((a) => ({ label: a.name, value: a.id, kind: a.id === x.h.account ? undefined : 'secondary' })), x.h.account ? { label: 'Aucun livret', value: '-', kind: 'secondary' } : null, { label: '+ Nouveau livret', value: '+', kind: 'link' }, { label: 'Annuler', value: null, kind: 'link' }].filter(Boolean));
   if (!r) return;
   if (r === '+') return go('livretNew', { with: key });
   M.placeHolder(ST, key, r === '-' ? null : r);
   await saveState(); render(true);
 }
+/** Où est l'argent d'une enveloppe : sur quels livrets, combien, et ce qui n'est placé nulle part. */
 function accountLine(key, label) {
   const x = M.holderByKey(ST, key);
-  const a = x && accById(x.h.account);
-  return h('button', { class: 'card accline', onclick: () => pickAccount(key, label) },
-    h('span', null, h('span', { class: 'small' }, 'Rangée sur'), h('strong', null, a ? a.name : 'Aucun livret choisi')), h('span', { class: 'link' }, 'Changer'));
+  if (!x) return null;
+  const def = accById(x.h.account);
+  const places = (ST.accounts || []).filter((a) => ((a.alloc || {})[key] || 0) > 0);
+  const free = (x.h.saved || 0) - M.placedOf(ST, key);
+  return h('section', { class: 'card' },
+    h('h3', null, 'Où est cet argent ?'),
+    places.length || free > 0 ? h('ul', { class: 'list' },
+      places.map((a) => item(a.name, null, euro(a.alloc[key]), () => editAlloc(a, key))),
+      free > 0 ? item('Pas encore placé sur un livret', null, euro(free), (ST.accounts || []).length ? () => allocTo(key) : null) : null)
+      : h('p', { class: 'small' }, 'Rien pour l’instant.'),
+    h('div', { class: 'between' }, h('span', { class: 'small' }, `Épargne du mois virée sur : ${def ? def.name : 'aucun livret choisi'}`), h('button', { class: 'link', onclick: () => pickAccount(key, label) }, 'Changer')),
+    (ST.accounts || []).length ? h('button', { class: 'link', onclick: () => allocTo(key) }, '+ Placer un montant sur un livret') : h('button', { class: 'link', onclick: () => go('livretNew', { with: key }) }, '+ Ajouter un livret'));
+}
+/** Placer un montant libre d'une enveloppe sur un livret (choisi). */
+async function allocTo(key) {
+  const accs = ST.accounts || [];
+  const r = accs.length === 1 ? accs[0].id : await ask('Sur quel compte ?', null, [...accs.map((a) => ({ label: a.name, value: a.id, kind: 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
+  const acc = r && accById(r);
+  if (acc) await editAlloc(acc, key);
+}
+/** Combien de cette enveloppe est sur ce livret : montant libre. */
+async function editAlloc(acc, key) {
+  const x = M.holderByKey(ST, key);
+  if (!x) return;
+  const cur = (acc.alloc || {})[key] || 0;
+  const free = (x.h.saved || 0) - M.placedOf(ST, key);
+  const v = await askAmount(`${x.label} sur ${acc.name}`, `Le montant de « ${x.label} » qui est sur ce compte. Elle a ${euro(x.h.saved || 0)} en tout${free > 0 ? `, dont ${euro(free)} pas encore placés` : ''}. Mets 0 pour l’enlever.`, cur ? (cur / 100).toLocaleString('fr-FR') : free > 0 ? (free / 100).toLocaleString('fr-FR') : '', { zero: true });
+  if (typeof v !== 'number') return;
+  M.setAlloc(ST, acc, key, v);
+  if (!x.h.account && acc.kind !== 'courant' && v > 0) M.placeHolder(ST, key, acc.id);
+  await saveState();
+  if (v > (x.h.saved || 0) - (M.placedOf(ST, key) - v)) toast(`Attention : c’est plus que ce que « ${x.label} » contient (${euro(x.h.saved || 0)}).`);
+  render(true);
 }
 async function noteBalanceAsk(acc) {
-  const v = await askAmount(`Solde de ${acc.name}`, 'Le montant affiché dans l’app de ta banque aujourd’hui.', acc.noted ? (M.accountView(ST, acc).balance / 100).toLocaleString('fr-FR') : '', { zero: true });
+  const v = await askAmount(`Solde de ${acc.name}`, 'Le montant affiché dans l’app de ta banque aujourd’hui.', acc.notedAt ? ((acc.noted || 0) / 100).toLocaleString('fr-FR') : '', { zero: true });
   if (typeof v !== 'number') return false;
   M.noteBalance(ST, acc, v, today());
   await saveState(); render(true);
@@ -1717,82 +1875,86 @@ async function noteBalanceAsk(acc) {
 S.livret = ({ id }) => {
   const acc = accById(id);
   if (!acc) return [backBar(prevLabel()), h('p', null, 'Livret supprimé.')];
-  const v = M.accountView(ST, acc);
+  const cc = acc.kind === 'courant';
+  const v = accView(acc);
   const pct = (c) => `${Math.round((c / Math.max(1, v.balance)) * 100)} %`;
   const dd = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
-  const others = M.holders(ST).filter((x) => x.h.account !== acc.id && (x.env || (x.h.saved || 0) > 0));
-  const envChoices = M.holders(ST).filter((x) => !x.annual || x.h.account === acc.id);
+  const choices = M.holders(ST).filter((x) => x.env || (x.h.saved || 0) > 0);
+  const pickHolder = (title, text, list) => ask(title, text, [...list.map((x) => ({ label: `${x.label} · ${euro(x.h.saved || 0)}`, value: x.key, kind: 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
   return [
     backBar(prevLabel()),
-    ...title(acc.name, 'À quoi sert chaque euro de ce livret, d’après tes enveloppes d’épargne.'),
+    ...title(acc.name, cc ? 'Ton compte de tous les jours : l’argent du mois (obligatoire et loisirs), et l’épargne que tu y laisses.' : 'À quoi sert chaque euro de ce livret. Tu choisis librement combien de chaque enveloppe est dessus.'),
     h('section', { class: 'card center' },
       donut(v, 168),
       h('p', { class: 'big' }, euro(v.balance)),
-      h('p', { class: 'muted' }, acc.notedAt ? `Noté le ${dd(acc.notedAt)} : ${euro(v.noted)}${v.moved ? ` · ${v.moved > 0 ? '+' : '−'} ${euro(Math.abs(v.moved))} depuis, suivis par l’app` : ''}` : 'Solde pas encore noté'),
+      h('p', { class: 'muted' }, acc.notedAt ? `Noté le ${dd(acc.notedAt)}${v.moved ? ` · ${v.moved > 0 ? '+' : '−'} ${euro(Math.abs(v.moved))} depuis (épargne suivie par l’app)` : ''}` : 'Solde pas encore noté'),
       h('button', { class: 'secondary', onclick: () => noteBalanceAsk(acc) }, 'Noter le solde de ma banque')),
     h('section', { class: 'card' }, h('h3', null, 'À quoi sert cet argent'),
       v.slices.length || v.gap > 0 ? h('ul', { class: 'list' },
-        v.slices.map((x, i) => h('li', { class: 'item', onclick: () => (x.env ? go(x.env === 'impots' ? 'impots' : 'env', { id: x.env }) : go('annuelEdit', { id: x.annual })), role: 'button' },
-          h('span', { class: 'sw', style: `background:${sliceCol(i)}` }), h('span', { style: 'flex:1;min-width:0' }, x.label, h('span', { class: 'sub' }, `${pct(x.cents)} de ce livret`)), h('span', { class: 'amt' }, euro(x.cents)))),
-        v.gap > 0 ? h('li', { class: 'item' }, h('span', { class: 'sw', style: 'background:var(--line)' }), h('span', { style: 'flex:1' }, 'Pas encore rangé', h('span', { class: 'sub' }, pct(v.gap))), h('span', { class: 'amt' }, euro(v.gap))) : null)
-        : h('p', { class: 'small' }, 'Aucune enveloppe rangée ici pour l’instant.'),
+        v.slices.map((x, i) => item(h('span', { class: 'row', style: 'gap:10px;justify-content:flex-start' }, h('span', { class: 'sw', style: `background:${sliceCol(i)}` }), x.label),
+          x.month ? 'd’après « Il te reste », pour l’obligatoire et les loisirs' : `${pct(x.cents)} de ce compte · touche pour changer le montant`, euro(x.cents), x.month ? () => home() : () => editAlloc(acc, x.key))),
+        v.gap > 0 ? item(h('span', { class: 'row', style: 'gap:10px;justify-content:flex-start' }, h('span', { class: 'sw', style: 'background:var(--line)' }), 'Sans but pour l’instant'), pct(v.gap), euro(v.gap)) : null)
+        : h('p', { class: 'small' }, 'Aucune enveloppe sur ce compte pour l’instant.'),
       h('button', { class: 'link', onclick: async () => {
-        const r = await ask('Ranger une enveloppe sur ce livret', 'Son argent est déjà sur ce livret : le solde ne change pas, mais il aura un but.',
-          [...others.map((x) => ({ label: `${x.label} · ${euro(x.h.saved || 0)}${x.h.account && accById(x.h.account) ? ` (sur ${accById(x.h.account).name})` : ''}`, value: x.key, kind: 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
-        if (!r) return;
-        M.placeHolder(ST, r, acc.id); await saveState(); render(true);
-      } }, '+ Ranger une enveloppe ici')),
+        const r = await pickHolder('Attribuer un montant', 'Choisis l’enveloppe, puis le montant qui est sur ce compte : librement, même si elle en demande plus.', choices);
+        if (r) await editAlloc(acc, r);
+      } }, '+ Attribuer un montant d’une enveloppe')),
     h('section', { class: 'card recon ' + v.status },
-      h('h3', null, v.status === 'ok' ? 'Tout colle avec ta banque' : v.status === 'libre' ? 'De l’argent sans but' : 'Il manque de l’argent'),
+      h('h3', null, v.status === 'ok' ? 'Tout colle avec ta banque' : v.status === 'libre' ? (cc ? 'Plus d’argent que prévu' : 'De l’argent sans but') : (cc ? 'Moins d’argent que prévu' : 'Il manque de l’argent')),
       h('div', { class: 'recgrid' },
-        h('span', null, 'Solde du livret'), h('span', { class: 'amt' }, euro(v.balance)),
-        h('span', null, 'Rangé dans tes enveloppes'), h('span', { class: 'amt' }, euro(v.assigned)),
-        h('span', null, h('strong', null, v.status === 'ok' ? 'Écart' : v.gap > 0 ? 'Pas rangé' : 'Il manque')), h('strong', { class: 'amt' }, euro(Math.abs(v.gap)))),
-      v.status === 'ok' ? h('p', { class: 'small' }, 'Chaque euro de ce livret a un but. Note le solde de temps en temps (une fois par mois) pour vérifier que ça colle toujours.')
-        : v.status === 'libre' ? [h('p', { class: 'small' }, 'Ça arrive quand tu as mis de l’argent sur ce livret sans le dire à l’app, ou avec les intérêts. Donne-lui un but :'),
+        h('span', null, 'Solde du compte'), h('span', { class: 'amt' }, euro(v.balance)),
+        h('span', null, cc ? 'Attendu par l’app' : 'Attribué à tes enveloppes'), h('span', { class: 'amt' }, euro(v.assigned)),
+        h('span', null, h('strong', null, v.status === 'ok' ? 'Écart' : v.gap > 0 ? (cc ? 'En plus' : 'Sans but') : 'Il manque')), h('strong', { class: 'amt' }, euro(Math.abs(v.gap)))),
+      v.status === 'ok' ? h('p', { class: 'small' }, 'Chaque euro a un but. Note le solde de temps en temps (une fois par mois) pour vérifier que ça colle toujours.')
+        : v.status === 'libre' ? [h('p', { class: 'small' }, cc ? 'Un salaire, un remboursement ou un virement pas encore noté dans l’app ? Ajoute-le. Sinon, donne un but à cet argent :' : 'Ça arrive quand tu as mis de l’argent ici sans le dire à l’app, ou avec les intérêts. Donne-lui un but :'),
+          cc ? h('button', { class: 'secondary', onclick: () => go('ajout', { sens: 'in' }) }, 'Ajouter une entrée d’argent') : null,
           h('button', { onclick: async () => {
-            const r = await ask(`Ranger ${euro(v.gap)}`, 'Dans quelle enveloppe ?', [...envChoices.map((x) => ({ label: x.label, value: x.key, kind: x.env === 'coussin' ? undefined : 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
+            const r = await pickHolder(`Ranger ${euro(v.gap)}`, 'Dans quelle enveloppe ? Elle augmente, le solde ne bouge pas.', choices.filter((x) => x.env));
             if (!r) return;
-            M.adjustInAccount(ST, acc, r, v.gap); await saveState(); toast('Rangé. Tout colle.'); render(true);
+            M.adjustInAccount(ST, acc, r, v.gap); await saveState(); toast(`Rangé dans « ${holderName(r)} ».`); render(true);
           } }, `Ranger les ${euro(v.gap)} dans une enveloppe`)]
-          : [h('p', { class: 'small' }, `Tes enveloppes comptent ${euro(v.assigned)}, mais le livret n’a que ${euro(v.balance)}. Trois raisons possibles :`),
-            h('ol', { class: 'small reasons' },
+          : [h('p', { class: 'small' }, cc ? `L’app attend ${euro(v.assigned)} sur ce compte, il n’y a que ${euro(v.balance)}. Le plus souvent : un paiement pas encore noté dans l’app.` : `Tu as attribué ${euro(v.assigned)} à tes enveloppes, mais le compte n’a que ${euro(v.balance)}. Trois raisons possibles :`),
+            cc ? h('button', { onclick: () => go('ajout', { sens: 'out' }) }, 'Ajouter un paiement oublié') : h('ol', { class: 'small reasons' },
               h('li', null, 'Tu as retiré de l’argent sans le noter dans l’app : dis de quelle enveloppe il est sorti.'),
               h('li', null, 'Tu as touché « C’est fait » pour l’épargne du mois mais le virement n’est pas encore parti : fais-le, puis note le nouveau solde.'),
-              h('li', null, 'Le solde noté n’est plus à jour : note-le à nouveau.')),
-            v.slices.length ? h('button', { onclick: async () => {
-              const r = await ask(`De quelle enveloppe sont sortis les ${euro(-v.gap)} ?`, 'Elle baisse, le solde du livret ne bouge pas.', [...v.slices.map((x) => ({ label: `${x.label} · ${euro(x.cents)}`, value: x.key, kind: 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
+              h('li', null, 'Le solde noté n’est plus à jour, ou un montant attribué est trop grand : corrige-le.')),
+            v.slices.filter((x) => !x.month).length ? h('button', { class: cc ? 'secondary' : '', onclick: async () => {
+              const r = await ask(`De quelle enveloppe sont sortis les ${euro(-v.gap)} ?`, 'Elle baisse, le solde du compte ne bouge pas.', [...v.slices.filter((x) => !x.month).map((x) => ({ label: `${x.label} · ${euro(x.cents)}`, value: x.key, kind: 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
               if (!r) return;
               const got = -M.adjustInAccount(ST, acc, r, v.gap);
               await saveState(); toast(got < -v.gap ? `${euro(got)} retirés : il manque encore ${euro(-v.gap - got)}.` : 'Corrigé. Tout colle.'); render(true);
-            } }, 'J’ai retiré de l’argent') : null,
+            } }, 'J’ai retiré de l’argent d’une enveloppe') : null,
             h('button', { class: 'secondary', onclick: () => noteBalanceAsk(acc) }, 'Noter le solde à nouveau')]),
     h('div', { class: 'links' },
-      h('button', { class: 'link', onclick: async () => { const n = await askText('Nom du livret', acc.name); if (n) { acc.name = n.slice(0, 30); await saveState(); render(true); } } }, 'Renommer'),
+      h('button', { class: 'link', onclick: async () => { const n = await askText('Nom du compte', acc.name); if (n) { acc.name = n.slice(0, 30); await saveState(); render(true); } } }, 'Renommer'),
       h('button', { class: 'link danger-link', onclick: async () => {
-        if (!(await ask(`Retirer « ${acc.name} » ?`, 'Tes enveloppes gardent leur argent, elles ne seront simplement plus rangées dans ce livret.', [{ label: 'Retirer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
+        if (!(await ask(`Retirer « ${acc.name} » ?`, 'Tes enveloppes gardent leur argent, il ne sera simplement plus placé sur ce compte.', [{ label: 'Retirer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
         for (const x of M.holders(ST)) if (x.h.account === acc.id) M.placeHolder(ST, x.key, null);
         ST.accounts = ST.accounts.filter((a) => a.id !== acc.id);
         await saveState(); back();
-      } }, 'Retirer ce livret')),
+      } }, 'Retirer ce compte')),
   ];
 };
 S.livretNew = ({ with: preKey } = {}) => {
   const name = h('input', { id: 'ln', placeholder: 'Livret A, Livret Jeune, LDDS…', maxlength: '30', autocomplete: 'off' });
-  const cand = M.holders(ST).filter((x) => ((x.h.saved || 0) > 0 && !accById(x.h.account)) || x.key === preKey);
-  const boxes = cand.map((x) => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: x.key, checked: x.key === preKey || x.env === 'coussin' }), h('span', null, `${x.label} · ${euro(x.h.saved || 0)}`)));
+  let kind = 'livret';
+  const cand = M.unplacedSavings(ST).filter((x) => x.cents > 0 || x.key === preKey);
+  const boxes = cand.map((x) => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: x.key, 'data-c': String(x.cents), checked: x.key === preKey }), h('span', null, `${x.label} · ${euro(x.cents)}`)));
+  const candBox = cand.length ? h('section', { class: 'card' }, h('h3', null, 'Qu’y a-t-il dessus ?'), h('p', { class: 'small' }, 'Coche les enveloppes dont l’argent est ici. Tu pourras ensuite changer chaque montant librement.'), boxes) : null;
+  const hasCC = (ST.accounts || []).some((a) => a.kind === 'courant');
   return [
     backBar(prevLabel()),
-    ...title('Nouveau livret', 'Un compte d’épargne de ta banque. Tu notes son solde de temps en temps, l’app range chaque euro dans une enveloppe.'),
-    h('div', { class: 'chips' }, ['Livret A', 'Livret Jeune', 'LDDS', 'LEP', 'Compte sur livret'].map((n) => h('button', { class: 'chip', onclick: () => { name.value = n; } }, n))),
+    ...title('Nouveau compte', 'Un livret d’épargne ou ton compte courant. Tu notes son solde de temps en temps, l’app te dit à quoi sert chaque euro.'),
+    h('div', { class: 'chips' }, [...['Livret A', 'Livret Jeune', 'LDDS', 'LEP'].map((n) => [n, 'livret']), ...(hasCC ? [] : [['Compte courant', 'courant']])].map(([n, k]) => h('button', { class: 'chip', onclick: () => { name.value = n; kind = k; } }, n))),
     h('label', null, 'Nom', name),
     h('label', null, 'Solde aujourd’hui (€), lu dans l’app de ta banque', amountInput('lb', 0)),
-    cand.length ? h('section', { class: 'card' }, h('h3', null, 'Qu’y a-t-il dessus ?'), h('p', { class: 'small' }, 'Coche les enveloppes dont l’argent est sur ce livret.'), boxes) : null,
+    candBox,
     h('button', { onclick: async () => {
       if (!name.value.trim()) return toast('Donne un nom.');
-      const acc = { id: 'l-' + uid().slice(0, 8), name: name.value.trim() };
+      if (/courant/i.test(name.value) && !hasCC) kind = 'courant';
+      const acc = { id: 'l-' + uid().slice(0, 8), name: name.value.trim(), kind, alloc: {} };
       ST.accounts = [...(ST.accounts || []), acc];
-      for (const b of boxes) { const c = b.querySelector('input'); if (c.checked) M.placeHolder(ST, c.value, acc.id); }
+      for (const b of boxes) { const c = b.querySelector('input'); if (c.checked) { M.setAlloc(ST, acc, c.value, Number(c.dataset.c) || 0); if (kind !== 'courant') M.placeHolder(ST, c.value, acc.id); } }
       M.noteBalance(ST, acc, readAmount('lb') || 0, today());
       await saveState(); replace('livret', { id: acc.id });
     } }, 'Ajouter'),
@@ -1800,15 +1962,24 @@ S.livretNew = ({ with: preKey } = {}) => {
 };
 S.potNew = () => {
   const name = h('input', { id: 'pn', placeholder: 'Imprévus, voyage, vélo…', maxlength: '30' });
+  const monthlyBox = h('label', null, 'Combien par mois (€) ?', amountInput('pm', 0));
+  const cb = h('input', { type: 'checkbox', id: 'psm' });
+  const smoothChk = h('div', null, h('label', { class: 'check' }, cb, h('span', null, h('strong', null, 'Lisser sur l’année'))),
+    h('p', { class: 'small' }, 'Le montant visé divisé en 12 : par exemple 1 200 € → 100 € par mois, qui apparaissent chaque mois dans l’épargne de l’arbre.'));
+  cb.addEventListener('change', () => { monthlyBox.hidden = cb.checked; });
   return [
     backBar(prevLabel()),
     ...title('Nouvelle sous-catégorie d’épargne', 'Une enveloppe pour un but. Tu y mets un peu chaque mois, et tu payes avec quand il le faut.'),
     h('label', null, 'Pour quoi ?', name),
-    h('label', null, 'Combien par mois (€) ?', amountInput('pm', 0)),
     h('label', null, 'Montant visé (€, facultatif)', amountInput('pt', 0)),
+    smoothChk,
+    monthlyBox,
     h('button', { onclick: async () => {
       if (!name.value.trim()) return toast('Donne un nom.');
-      ST.envelopes.push({ id: 'e-' + uid().slice(0, 8), kind: 'pot', name: cap(name.value.trim()), monthly: readAmount('pm') || 0, target: readAmount('pt') || 0, saved: 0 });
+      const smooth = smoothChk.querySelector('input').checked;
+      if (smooth && !readAmount('pt')) return toast('Indique le montant visé pour le lisser.');
+      ST.envelopes.push({ id: 'e-' + uid().slice(0, 8), kind: 'pot', name: cap(name.value.trim()), monthly: smooth ? 0 : readAmount('pm') || 0, target: readAmount('pt') || 0, saved: 0,
+        ...(smooth ? { smooth: true, from: thisMonth(), to: M.addMonths(thisMonth(), 11) } : {}) });
       await saveState(); toast('Ajouté à ton épargne.'); back();
     } }, 'Créer'),
     h('button', { class: 'link', onclick: () => replace('projetNew') }, 'C’est un projet avec une date (permis, voiture…)'),
@@ -2482,7 +2653,8 @@ S.arbre = () => {
     ready ? h('section', { class: 'card tree-card' }, sankey(tree, { onNode: explainNode })) : h('section', { class: 'card' }, h('p', null, 'Indique ton salaire et valide ta répartition : ton arbre apparaîtra ici.'), h('button', { onclick: () => go('repartition') }, 'Ma répartition')),
     ready ? h('section', { class: 'legend' }, tree.parts.map((p) => h('button', { class: 'leg', onclick: () => explainNode(p, p) },
       h('span', { class: 'sw', style: `background:${partColor(p.id)}` }), h('span', null, p.label), h('span', { class: 'amt' }, euro(p.cents))))) : null,
-    h('p', { class: 'small' }, 'Les montants sont ceux prévus pour le mois. Ce que tu as déjà dépensé est dans Budget.'),
+    ready && tree.deficit > 0 ? h('section', { class: 'todo' }, h('p', { class: 't' }, `Ce qui est prévu dépasse ton salaire de ${euro(tree.deficit)}, et l’épargne du mois est à zéro.`), h('button', { class: 'strong inline', onclick: () => go('manque') }, 'Où le prendre ?')) : null,
+    h('p', { class: 'small' }, 'Les montants sont ceux prévus pour le mois. Ce qui reste après les dépenses va dans l’épargne : pas de marge perdue.'),
     h('div', { class: 'links' },
       h('button', { class: 'link', onclick: () => go('repartition') }, 'Changer ma répartition'),
       h('button', { class: 'link', onclick: () => go('ajout', { sens: 'in' }) }, '+ Ajouter une entrée d’argent')),
@@ -2495,7 +2667,7 @@ S.arbre = () => {
 const annualById = (id) => (ST.annuals || []).find((a) => a.id === id);
 function dueText(a, ym = thisMonth()) {
   const n = M.monthsBetween(ym, a.due);
-  const when = cap(M.monthName(a.due, a.due.slice(0, 4) !== ym.slice(0, 4)));
+  const when = (a.repeat === 'mois' ? `Tous les ${M.periodOf(a)} mois · ` : '') + cap(M.monthName(a.due, a.due.slice(0, 4) !== ym.slice(0, 4)));
   if (n < 0) return `${when} · en retard`;
   if (n === 0) return `${when} · ce mois-ci`;
   return `${when} · dans ${plural(n, 'mois', 'mois')}`;
@@ -2506,7 +2678,7 @@ function levelBadge(level) {
 }
 /** Si un paiement de type dépense annuelle est reclassé ailleurs : la cagnotte et l'échéance reviennent. */
 function releaseAnnual(op) {
-  if (op.kind === 'epargne') return M.unpayFromEnvelope(M.env(ST, op.envId), op);
+  if (op.kind === 'epargne') return M.unpayFromEnvelope(M.env(ST, op.envId), op, ST);
   if (op.kind !== 'annuel') return;
   M.unpayAnnual(annualById(op.annualId), op);
 }
@@ -2522,7 +2694,7 @@ S.potPick = ({ id }) => {
       const wasNew = !op.cat && !['annuel', 'epargne'].includes(op.kind);
       releaseAnnual(op);
       const short = Math.max(0, op.cents - (e.saved || 0));
-      M.payFromEnvelope(e, op);
+      M.payFromEnvelope(e, op, ST);
       await saveOps([op]); await saveState();
       toast(short ? `Pris sur ${e.name}. Il manquait ${euro(short, true)} : pense à le remettre de côté.` : `Payé avec ${e.name}. Ton budget n’est pas touché.`);
       afterClassify(wasNew);
@@ -2533,6 +2705,7 @@ S.potPick = ({ id }) => {
 async function payAnnualOp(op, a) {
   releaseAnnual(op);
   const r = M.payAnnual(a, op);
+  if (r.fromPot) M.holderMoved(ST, 'ann:' + a.id, -r.fromPot);
   await saveOps([op]); await saveState();
   toast(r.overflow === 0 ? `${a.name} payée par sa cagnotte. Rien ne bouge dans ton budget.`
     : r.fromPot > 0 ? `${a.name} payée : ${euro(r.fromPot, true)} pris sur sa cagnotte, ${euro(r.overflow, true)} sur ton mois.`
@@ -2634,14 +2807,17 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
   month.value = String(Number(a.due.slice(5, 7)));
   const yearSel = h('select', { id: 'ay' }, [0, 1, 2].map((n) => { const y = Number(thisMonth().slice(0, 4)) + n; return h('option', { value: String(y) }, String(y)); }));
   yearSel.value = a.due.slice(0, 4);
-  const yearBox = h('label', { hidden: repeat !== 'une-fois' }, 'Quelle année ?', yearSel);
+  const yearBox = h('label', { hidden: repeat !== 'une-fois' && repeat !== 'mois' }, 'Quelle année ?', yearSel);
+  const everySel = h('select', { id: 'ae' }, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18, 24].map((n) => h('option', { value: String(n) }, `Tous les ${n} mois`)));
+  everySel.value = String(a.every || 3);
+  const everyBox = h('label', { hidden: repeat !== 'mois' }, 'À quel rythme ?', everySel);
   const preview = h('p', { class: 'msg' });
-  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Fréquence' });
-  const drawSeg = () => seg.replaceChildren(...[['annuel', 'Chaque année'], ['une-fois', 'Une fois'], ['variable', 'Variable']].map(([k, l]) => h('button', { class: k === repeat ? 'on' : '', 'aria-pressed': String(k === repeat), onclick: () => {
-    repeat = k; drawSeg(); drawCatHelp(); smoothBox.hidden = k !== 'annuel'; yearBox.hidden = k !== 'une-fois'; varBox.hidden = k !== 'variable'; fixedBox.hidden = k === 'variable'; savedBox().hidden = k === 'variable'; segHelp.textContent = SEG_HELP[k]; upd();
+  const seg = h('div', { class: 'seg seg4', role: 'group', 'aria-label': 'Fréquence' });
+  const drawSeg = () => seg.replaceChildren(...[['annuel', 'Chaque année'], ['une-fois', 'Une fois'], ['variable', 'Variable'], ['mois', 'Tous les X mois']].map(([k, l]) => h('button', { class: k === repeat ? 'on' : '', 'aria-pressed': String(k === repeat), onclick: () => {
+    repeat = k; drawSeg(); drawCatHelp(); smoothBox.hidden = k !== 'annuel' && k !== 'mois'; everyBox.hidden = k !== 'mois'; smoothLbl(); yearBox.hidden = k !== 'une-fois' && k !== 'mois'; varBox.hidden = k !== 'variable'; fixedBox.hidden = k === 'variable'; savedBox().hidden = k === 'variable'; segHelp.textContent = SEG_HELP[k]; upd();
   } }, l)));
   const savedBox = () => document.querySelector('.savedbox');
-  const SEG_HELP = { annuel: 'Même montant, même mois, chaque année.', 'une-fois': 'Une grosse dépense prévue à une date, une seule fois.', variable: 'Une facture qui revient souvent mais change de montant et de date : gaz, électricité, eau. Comptée le mois où elle tombe.' };
+  const SEG_HELP = { annuel: 'Même montant, même mois, chaque année.', 'une-fois': 'Une grosse dépense prévue à une date, une seule fois.', variable: 'Une facture qui revient souvent mais change de montant et de date : gaz, électricité, eau. Comptée le mois où elle tombe.', mois: 'Le même montant qui revient tous les 2, 3, 6… mois. Choisis le rythme et le mois de la prochaine fois.' };
   const segHelp = h('p', { class: 'small' }, SEG_HELP[repeat]);
   const dueOf = () => (repeat === 'annuel' ? M.nextDue(Number(month.value), thisMonth()) : `${yearSel.value}-${String(month.value).padStart(2, '0')}`);
   const varPreview = h('div', { class: 'varprev' });
@@ -2667,7 +2843,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
     varPreview.replaceChildren();
     const c = readAmount('aa'); const saved = readAmount('as') || 0;
     if (!c) { preview.textContent = 'Indique le montant : l’app calcule combien mettre de côté chaque mois.'; preview.className = 'msg'; return; }
-    const s = M.annualStatus({ cents: c, saved, due: dueOf(), repeat, smooth: repeat === 'annuel' && smoothCb.checked }, thisMonth());
+    const s = M.annualStatus({ cents: c, saved, due: dueOf(), repeat, every: Number(everySel.value), smooth: (repeat === 'annuel' || repeat === 'mois') && smoothCb.checked }, thisMonth());
     const L = C.LEVELS[s.level];
     preview.className = 'msg ' + L.kind;
     preview.textContent = s.smooth ? `Lissée : ${euro(s.monthly)} par mois, chaque mois, comptés dans sa sous-catégorie. ${s.advance ? `En ${M.monthName(dueOf())}, sa cagnotte aura ${euro(c - s.advance)} : ton compte avancera ${euro(s.advance)}, remboursés par les mois suivants.` : `Elle sera prête en ${M.monthName(dueOf())}.`}` : s.level === 'pret' ? 'Déjà prête : rien à mettre de côté.' : s.monthsLeft > 0 ? `${L.name} : ${euro(s.monthly)} par mois pendant ${plural(s.monthsLeft, 'mois', 'mois')}, et elle sera prête en ${M.monthName(dueOf())}.` : `Elle tombe ce mois-ci : il manquera ${euro(s.missing)}.`;
@@ -2675,12 +2851,15 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
   const amt = amountInput('aa', a.cents); const sv = amountInput('as', a.saved);
   const smoothCb = h('input', { type: 'checkbox', id: 'asm', checked: !!a.smooth });
   smoothCb.addEventListener('change', () => upd());
-  const smoothBox = h('div', { class: 'smoothbox', hidden: repeat !== 'annuel' },
-    h('label', { class: 'check' }, smoothCb, h('span', null, h('strong', null, 'Lisser sur l’année'))),
-    h('p', { class: 'small' }, 'Le même montant chaque mois (1/12), même si la facture tombe bientôt. Le mois de la facture, sa cagnotte paie tout : si elle n’est pas encore pleine, ton compte avance la différence, et les mois suivants la remboursent.'));
+  const smoothTxt = h('strong', null, 'Lisser sur l’année');
+  const smoothLbl = () => { smoothTxt.textContent = repeat === 'mois' ? `Lisser sur les ${everySel.value} mois` : 'Lisser sur l’année'; };
+  everySel.addEventListener('change', () => { smoothLbl(); upd(); });
+  const smoothBox = h('div', { class: 'smoothbox', hidden: repeat !== 'annuel' && repeat !== 'mois' },
+    h('label', { class: 'check' }, smoothCb, h('span', null, smoothTxt)),
+    h('p', { class: 'small' }, 'Le même montant chaque mois, même si la facture tombe bientôt. Le mois de la facture, sa cagnotte paie tout : si elle n’est pas encore pleine, ton compte avance la différence, et les mois suivants la remboursent.'));
   for (const el of [amt, sv, month, yearSel]) { el.addEventListener('input', upd); el.addEventListener('change', upd); }
   const fixedBox = h('div', { class: 'varbox', hidden: repeat === 'variable' }, h('label', null, 'Combien (€) ?', amt), h('label', null, 'Quel mois ?', month));
-  drawSeg(); drawCatHelp();
+  drawSeg(); drawCatHelp(); smoothLbl();
   setTimeout(upd, 0);
   const ops = id ? OPS.filter((o) => o.kind === 'annuel' && o.annualId === id).sort((x, y) => y.date.localeCompare(x.date)) : [];
   return [
@@ -2691,6 +2870,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
     h('label', null, 'C’est quoi ?', name),
     seg, segHelp,
     fixedBox,
+    everyBox,
     yearBox,
     smoothBox,
     h('label', null, 'Rangée dans', billCatSel), catHelp,
@@ -2711,7 +2891,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       } else {
         const c = readAmount('aa');
         if (!name.value.trim() || !c) return toast('Indique un nom et un montant.');
-        Object.assign(a, { name: name.value.trim(), cents: c, due: dueOf(), repeat, saved: readAmount('as') || 0, active: true, cat: billCatSel.value, smooth: repeat === 'annuel' && smoothCb.checked });
+        Object.assign(a, { name: name.value.trim(), cents: c, due: dueOf(), repeat, saved: readAmount('as') || 0, active: true, cat: billCatSel.value, smooth: (repeat === 'annuel' || repeat === 'mois') && smoothCb.checked, every: repeat === 'mois' ? Number(everySel.value) : undefined });
       }
       if (isNew) { a.id = 'a-' + uid().slice(0, 8); ST.annuals.push(a); }
       ST.flags.annualIntro = true;
