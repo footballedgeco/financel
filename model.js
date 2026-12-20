@@ -3,7 +3,7 @@
 
 import { DEFAULT_CATS, DEFAULT_ENVELOPES, LOAN_CAT, TAX, QUICK_CATS } from './content.js';
 
-export const STATE_VERSION = 5;
+export const STATE_VERSION = 6;
 
 // ---------- dates ----------
 const pad = (n) => String(n).padStart(2, '0');
@@ -60,6 +60,8 @@ export function migrateState(st, ops, now = new Date()) {
   if (st.v < 3) st.v = 3; // format 3 : dépenses annuelles (complétées ci-dessous)
   if (st.v < 4) { migrateFamilies(st, ops); st.v = 4; } // format 4 : Obligatoire / Loisirs / Épargne
   if (st.v < 5) { migrateBills(st, ymOf(todayISO(now))); st.v = 5; } // format 5 : factures variables comptées le mois de la facture
+  const smoothFixed = [];
+  if (st.v < 6) { smoothFixed.push(...migrateSmooth(st, ops, ymOf(todayISO(now)))); st.v = 6; } // format 6 : factures variables lissées sur 12 mois
   // champs ajoutés plus tard : on complète sans écraser
   const base = defaultState(now);
   for (const k of Object.keys(base)) if (st[k] === undefined) st[k] = base[k];
@@ -75,7 +77,29 @@ export function migrateState(st, ops, now = new Date()) {
     if (!o.sens) { o.sens = 'out'; fixed.push(o); }
     if (o.sens === 'in' && !o.kind) { o.kind = 'revenu'; fixed.push(o); }
   }
+  fixed.push(...smoothFixed.filter((o) => !fixed.includes(o)));
   return { st, fixed };
+}
+
+/**
+ * Format 5 → 6 : une facture variable (gaz) est lissée : sa moyenne mensuelle sur 12 mois est comptée chaque mois,
+ * et la vraie facture est payée par cette réserve. La réserve démarre avec ce qui est resté sur le compte
+ * depuis la dernière facture payée. Les factures déjà ajoutées aux paiements sortent du budget du mois.
+ */
+function migrateSmooth(st, ops, ym) {
+  const fixed = [];
+  for (const a of st.annuals || []) if (a.repeat === 'variable') startSmooth(a, ym);
+  for (const o of ops) if (o.billOf && !o.kind) { o.kind = 'facture'; o.annualId = o.billOf; fixed.push(o); }
+  return fixed;
+}
+/** Démarre le lissage d'une facture variable au mois ym. */
+export function startSmooth(a, ym) {
+  if (a.smoothFrom) return a;
+  a.smoothFrom = ym;
+  const last = sortedBills(a).filter((b) => b.paid && b.billed && b.billed < `${ym}-01`).pop();
+  const since = last ? Math.max(0, Math.min(11, monthsBetween(ymOf(last.billed), ym) - 1)) : 0;
+  a.reserveStart = since * smoothAvg(a, ym);
+  return a;
 }
 
 /**
@@ -187,7 +211,7 @@ export function dueRecurrents(st, today, ops = null) {
       if (monthsBetween(from, m) < 0 || (a.autoFrom && monthsBetween(a.autoFrom, m) < 0)) continue;
       const key = `${a.id}|${b.to}`;
       if (st.recDone[key]) continue;
-      out.push({ key, bill: { annualId: a.id, from: b.from, to: b.to, date: b.date }, op: { date: b.date, cents: b.cents, sens: 'out', origin: 'recurrent', cat: billCat(st, a), billOf: a.id, billFrom: b.from, billTo: b.to, label: a.name } });
+      out.push({ key, bill: { annualId: a.id, from: b.from, to: b.to, date: b.date }, op: { date: b.date, cents: b.cents, sens: 'out', origin: 'recurrent', kind: 'facture', annualId: a.id, cat: billCat(st, a), billOf: a.id, billFrom: b.from, billTo: b.to, label: a.name } });
     }
   }
   return out;
@@ -219,7 +243,7 @@ export const recMonthly = (st, catId) => st.recurrents.filter((r) => r.active &&
 // ---------- budget du mois ----------
 export function quotaOf(st, cat, ym) {
   const adj = (st.months[ym] && st.months[ym].adjust && st.months[ym].adjust[cat.id]) || 0;
-  return Math.max(0, (cat.quota || 0) + adj) + billQuota(st, cat.id, ym);
+  return Math.max(0, (cat.quota || 0) + adj) + smoothQuota(st, cat.id, ym);
 }
 export function light(spent, quota) {
   if (quota <= 0) return spent > 0 ? 'bad' : 'ok';
@@ -230,7 +254,9 @@ export function light(spent, quota) {
 export function monthSummary(st, ops, ym, today) {
   const inMonth = live(ops).filter((o) => o.date.startsWith(ym));
   const spent = {};
-  for (const o of inMonth) if (isExpense(o) && o.cat) spent[o.cat] = (spent[o.cat] || 0) + o.cents;
+  for (const o of inMonth) if (isExpense(o) && o.cat && !o.billOf) spent[o.cat] = (spent[o.cat] || 0) + o.cents;
+  // facture lissée (gaz) : la moyenne du mois est réservée d'office ; la vraie facture est payée par la réserve
+  for (const c of st.cats) { const sq = smoothQuota(st, c.id, ym); if (sq) spent[c.id] = (spent[c.id] || 0) + sq; }
   const pending = inMonth.filter(isUnclassified).reduce((s, o) => s + o.cents, 0);
   // dépense annuelle payée : seule la part qui n'était pas dans sa cagnotte pèse sur le mois
   const annualOps = inMonth.filter((o) => o.kind === 'annuel');
@@ -242,7 +268,6 @@ export function monthSummary(st, ops, ym, today) {
   const isNow = today && today.startsWith(ym);
   const recReserve = {};
   for (const r of st.recurrents) if (r.active && isNow) recReserve[r.cat] = (recReserve[r.cat] || 0) + r.cents;
-  if (isNow) for (const b of billsInMonth(st, ym)) if (!b.past) recReserve[b.cat] = (recReserve[b.cat] || 0) + b.cents;
   const cats = st.cats.map((c) => {
     const q = quotaOf(st, c, ym);
     const s = spent[c.id] || 0;
@@ -290,8 +315,8 @@ export function proposeSplit(st, ops, ym, taxMonthly = 0) {
   const fixedOf = {};
   let fixed = 0;
   for (const c of spendCats) { fixedOf[c.id] = recMonthly(st, c.id); fixed += fixedOf[c.id]; }
-  // factures variables (gaz…) : seulement le mois où elles tombent, à leur montant complet
-  const bills = billsInMonth(st, ym);
+  // factures variables (gaz…) : lissées, leur moyenne mensuelle sur 12 mois chaque mois
+  const bills = activeAnnuals(st).filter((a) => a.repeat === 'variable').map((a) => ({ a, cat: billCat(st, a), cents: smoothAvg(a, ym) })).filter((b) => b.cents > 0);
   const billsTotal = bills.reduce((t, b) => t + b.cents, 0);
   fixed += billsTotal;
   const billCats = new Set(activeAnnuals(st).filter((a) => a.repeat === 'variable').map((a) => billCat(st, a)));
@@ -526,6 +551,46 @@ export function billsInMonth(st, ym) {
     }
   }
   return out;
+}
+/**
+ * Moyenne mensuelle d'une facture variable, sur les 12 derniers mois : la consommation des 365 jours avant le mois ym
+ * (les vraies factures, et l'estimation de l'an passé pour les jours sans facture) + la part fixe × 12, ÷ 12.
+ */
+const avgMemo = new Map();
+export function smoothAvg(a, ym) {
+  const bills = sortedBills(a);
+  if (!bills.length) return 0;
+  const key = ym + '|' + (a.fixed || 0) + '|' + bills.map((b) => `${b.from}${b.to}${b.cents}`).join(',');
+  if (avgMemo.has(key)) return avgMemo.get(key);
+  const end = addDays(`${ym}-01`, -1);
+  let v = 0;
+  for (let d = addDays(end, -364); d <= end; d = addDays(d, 1)) {
+    const b = bills.find((x) => x.from <= d && d <= x.to);
+    v += b ? b.cents / billDays(b) : dayRate(bills, d);
+  }
+  const avg = Math.ceil((v + (a.fixed || 0) * 12) / 12 / 100) * 100;
+  if (avgMemo.size > 500) avgMemo.clear();
+  avgMemo.set(key, avg);
+  return avg;
+}
+/** Montant lissé d'une sous-catégorie pour le mois ym (gaz : la moyenne mensuelle, chaque mois). */
+export function smoothQuota(st, catId, ym) {
+  let t = 0;
+  for (const a of activeAnnuals(st)) if (a.repeat === 'variable' && billCat(st, a) === catId && (!a.smoothFrom || monthsBetween(a.smoothFrom, ym) >= 0)) t += smoothAvg(a, ym);
+  return t;
+}
+/**
+ * Réserve lissée à la fin du mois ym : ce qui est resté sur le compte depuis le début du lissage
+ * (moyenne × mois écoulés) moins les factures payées depuis. Peut être négative si une grosse facture arrive tôt.
+ */
+export function smoothReserve(a, ym, opts = {}) {
+  const from = a.smoothFrom || ym;
+  const months = Math.max(0, monthsBetween(from, ym) + 1);
+  const avg = smoothAvg(a, ym);
+  let paid = 0;
+  for (const b of sortedBills(a)) if (b.paid && b.billed && b.billed >= `${from}-01` && ymOf(b.billed) <= ym) paid += b.cents + fixedFor(a, billDays(b));
+  if (opts.withPredicted) for (const b of predictBills(a, 10)) { if (ymOf(b.date) > ym) break; if (ymOf(b.date) >= from && !(b.known && b.paid)) paid += b.cents; }
+  return (a.reserveStart || 0) + avg * months - paid;
 }
 /** Total des factures variables d'une sous-catégorie pour le mois ym. */
 export const billQuota = (st, catId, ym) => billsInMonth(st, ym).filter((x) => x.cat === catId).reduce((t, x) => t + x.cents, 0);
@@ -879,11 +944,18 @@ export function tightMonths(st, ops, today, taxMonthly = 0, horizon = 4) {
   const billCats = new Set(activeAnnuals(st).filter((a) => a.repeat === 'variable').map((a) => billCat(st, a)));
   const recCats = new Set(st.recurrents.filter((r) => r.active).map((r) => r.cat));
   const lifestyle = st.cats.filter((c) => isSpendCat(c) && !billCats.has(c.id) && !recCats.has(c.id)).reduce((t, c) => t + (c.quota || 0), 0);
-  const base = recMonthly(st) + taxMonthly + lifestyle + (st.plan.savings || 0) + (st.plan.annual || 0);
+  const vars = activeAnnuals(st).filter((a) => a.repeat === 'variable');
+  const base = recMonthly(st) + taxMonthly + lifestyle + (st.plan.savings || 0) + (st.plan.annual || 0) + vars.reduce((t, a) => t + smoothAvg(a, ym), 0);
   const out = [];
   for (let k = 1; k <= horizon; k++) {
     const m = addMonths(ym, k);
-    const causes = billsInMonth(st, m).filter((b) => !b.past).map((b) => ({ label: b.a.name, cents: b.cents, approx: !b.known }));
+    // facture lissée : seul ce que la réserve ne couvre pas au moment de la facture pèse sur le mois
+    const causes = [];
+    for (const b of billsInMonth(st, m).filter((x) => !x.past)) {
+      const before = smoothReserve(b.a, m, { withPredicted: true }) + b.cents; // réserve juste avant cette facture
+      const short = Math.max(0, b.cents - before);
+      if (short > 0) causes.push({ label: `${b.a.name} (réserve insuffisante)`, cents: short, approx: !b.known });
+    }
     for (const a of activeAnnuals(st)) {
       if (a.repeat === 'variable' || a.due !== m) continue;
       const s = annualStatus(a, ym);
