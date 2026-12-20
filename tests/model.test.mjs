@@ -437,3 +437,25 @@ test('tableau de bord : factures à venir, mois serrés, catégories qui s’emb
   // le loyer (paiement fixe) n'est jamais signalé comme « ça part vite »
   assert.equal(M.catPace(st, [{ id: '3', date: '2026-12-02', cents: 65000, sens: 'out', cat: 'loyer', recId: 'loy' }], '2026-12-05').length, 0);
 });
+
+test('dépense annuelle lissée sur l’année : 1/12 chaque mois, la cagnotte paie tout', () => {
+  const s = st0();
+  s.annuals = [{ id: 'ass', name: 'Assurance', cents: 60000, due: '2027-01', repeat: 'annuel', saved: 0, active: true, cat: 'factures', smooth: true }];
+  const st = M.annualStatus(s.annuals[0], '2026-12');
+  assert.equal(st.monthly, 5000);
+  assert.equal(st.missing, 0);
+  assert.equal(st.advance, 50000);
+  // le mois de l'échéance, on continue à 1/12, pas le montant entier
+  assert.equal(M.annualPlan(s, '2027-01').parts[0].cents, 5000);
+  assert.equal(M.annualPlan(s, '2027-01').dueNowMissing, 0);
+  // sans lissage, il faudrait tout mettre de côté en décembre
+  s.annuals[0].smooth = false;
+  assert.equal(M.annualStatus(s.annuals[0], '2026-12').monthly, 60000);
+  s.annuals[0].smooth = true;
+  s.annuals[0].saved = 10000;
+  const op = { id: 'o', date: '2027-01-10', cents: 60000, sens: 'out' };
+  const r = M.payAnnual(s.annuals[0], op);
+  assert.equal(r.overflow, 0);
+  assert.equal(s.annuals[0].saved, -50000);
+  assert.equal(s.annuals[0].due, '2028-01');
+});

@@ -428,6 +428,14 @@ export function guessCat(st, label) {
 export function annualStatus(a, ym) {
   if (a.repeat === 'variable') return variableStatus(a, ym);
   const monthsLeft = monthsBetween(ym, a.due);
+  if (a.smooth && a.repeat !== 'une-fois') {
+    // lissée sur l'année : 1/12 chaque mois, quoi qu'il arrive ; la cagnotte paie la facture entière,
+    // quitte à passer en négatif (le compte avance), et les mois suivants la remboursent
+    const ideal = ceil100(a.cents / 12);
+    const saved = a.saved || 0;
+    const advance = Math.max(0, a.cents - saved - ideal * Math.max(0, monthsLeft + 1)); // y compris la part du mois de la facture
+    return { monthsLeft, missing: 0, monthly: ideal, ideal, smooth: true, advance, level: 'lisse', pct: a.cents ? Math.max(0, Math.min(100, Math.round((saved / a.cents) * 100))) : 100, next: a.cents };
+  }
   const missing = Math.max(0, a.cents - (a.saved || 0));
   const monthly = missing === 0 ? 0 : monthsLeft > 0 ? ceil100(missing / monthsLeft) : missing;
   const ideal = ceil100(a.cents / 12);
@@ -617,7 +625,7 @@ export function recordBill(a, bill, cents) {
   refreshVariable(a);
 }
 
-const LEVEL_RANK = { maintenant: 0, urgent: 1, rattraper: 2, tranquille: 3, facture: 3, pret: 4 };
+const LEVEL_RANK = { maintenant: 0, urgent: 1, rattraper: 2, tranquille: 3, facture: 3, lisse: 3, pret: 4 };
 /** Toutes les dépenses annuelles, de la plus urgente à la moins urgente. */
 export function annualsByUrgency(st, ym) {
   return activeAnnuals(st).map((a) => ({ ...a, st: annualStatus(a, ym) }))
@@ -632,7 +640,7 @@ export function annualsByUrgency(st, ym) {
 export function annualPlan(st, ym, budget = Infinity) {
   const list = annualsByUrgency(st, ym);
   // les factures variables ne sont pas préparées ici : elles sont comptées le mois de la facture (Obligatoire)
-  const saving = list.filter((a) => a.repeat !== 'variable' && a.st.monthly > 0 && a.st.monthsLeft > 0);
+  const saving = list.filter((a) => a.repeat !== 'variable' && a.st.monthly > 0 && (a.st.monthsLeft > 0 || a.st.smooth));
   const need = saving.reduce((s, a) => s + a.st.monthly, 0);
   let left = Math.max(0, budget);
   const parts = [];
@@ -659,7 +667,8 @@ export function matchAnnual(st, op) {
 }
 /** Payer une dépense annuelle : la cagnotte paie ce qu'elle peut, le reste pèse sur le mois. Modifie a et op. */
 export function payAnnual(a, op) {
-  const fromPot = Math.min(a.saved || 0, op.cents);
+  // lissée : la cagnotte paie tout, même si elle passe en négatif (rattrapé par les mois suivants)
+  const fromPot = a.smooth && a.repeat !== 'variable' ? op.cents : Math.max(0, Math.min(a.saved || 0, op.cents));
   a.saved = (a.saved || 0) - fromPot;
   op.kind = 'annuel'; op.annualId = a.id; op.fromPot = fromPot; op.overflow = op.cents - fromPot;
   delete op.cat;
@@ -942,7 +951,7 @@ export function upcoming(st, ops, today, days = 30) {
     } else {
       const s = annualStatus(a, ym);
       const first = `${a.due}-01`;
-      if (first <= end && monthsBetween(ym, a.due) >= 0) out.push({ date: first, label: a.name, cents: a.cents, kind: 'annual', monthOnly: true, annual: a.id, missing: s.missing });
+      if (first <= end && monthsBetween(ym, a.due) >= 0) out.push({ date: first, label: a.name, cents: a.cents, kind: 'annual', monthOnly: true, annual: a.id, missing: s.missing, smooth: !!s.smooth, advance: s.advance || 0 });
     }
   }
   return out.sort((x, y) => x.date.localeCompare(y.date));
@@ -973,7 +982,7 @@ export function tightMonths(st, ops, today, taxMonthly = 0, horizon = 4) {
       if (short > 0) causes.push({ label: `${b.a.name} (réserve insuffisante)`, cents: short, approx: !b.known });
     }
     for (const a of activeAnnuals(st)) {
-      if (a.repeat === 'variable' || a.due !== m) continue;
+      if (a.repeat === 'variable' || a.smooth || a.due !== m) continue;
       const s = annualStatus(a, ym);
       const ready = (a.saved || 0) + s.monthly * monthsBetween(ym, m);
       const miss = Math.max(0, a.cents - ready);
