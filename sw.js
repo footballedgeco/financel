@@ -2,7 +2,7 @@
 // Ne touche jamais aux données (elles sont dans IndexedDB, pas dans ce cache).
 // Quand cette version change, l'iPhone télécharge la nouvelle app ; à l'ouverture suivante,
 // app.js fait une sauvegarde chiffrée des données AVANT de les adapter (voir loadAll).
-const VERSION = 'financel-1.5.0';
+const VERSION = 'financel-1.6.0';
 const FILES = ['./', 'index.html', 'app.js', 'vault.js', 'model.js', 'content.js', 'parse.js', 'words.js', 'manifest.webmanifest',
   'guide.html', 'guide.js', 'markets.json', 'icons/rose-180.png', 'icons/rose-192.png', 'icons/rose-512.png'];
 

@@ -3,7 +3,7 @@
 
 import { DEFAULT_CATS, DEFAULT_ENVELOPES, LOAN_CAT, TAX, QUICK_CATS } from './content.js';
 
-export const STATE_VERSION = 6;
+export const STATE_VERSION = 7;
 
 // ---------- dates ----------
 const pad = (n) => String(n).padStart(2, '0');
@@ -39,7 +39,9 @@ export function defaultState(now = new Date()) {
     recurrents: [], // {id, label, cents, day, cat, active, since}
     recDone: {}, // « recId|AAAA-MM » → true
     months: {}, // « AAAA-MM » → { validated, adjust:{catId:cents}, saved, savedPlan, recChecked }
-    plan: { savings: 0, annual: 0 }, // épargne et dépenses annuelles mensuelles prévues par la répartition
+    plan: { savings: 0, annual: 0, savingsManual: null }, // épargne et dépenses annuelles mensuelles prévues par la répartition (savingsManual : total d'épargne fixé à la main)
+    accounts: [], // livrets : {id, name, noted, notedAt, snap:{clé: montant}} — le solde est noté à la main (voir accountView)
+    homeOrder: null, // ordre des blocs de l'accueil
     annuals: [], // dépenses annuelles {id, name, cents, due:'AAAA-MM', repeat:'annuel'|'une-fois', saved, active}
     flags: {}, // découvertes déjà montrées (nouveautés)
     envelopes: DEFAULT_ENVELOPES.map((e) => ({ ...e })),
@@ -62,6 +64,10 @@ export function migrateState(st, ops, now = new Date()) {
   if (st.v < 5) { migrateBills(st, ymOf(todayISO(now))); st.v = 5; } // format 5 : factures variables comptées le mois de la facture
   const smoothFixed = [];
   if (st.v < 6) { smoothFixed.push(...migrateSmooth(st, ops, ymOf(todayISO(now)))); st.v = 6; } // format 6 : factures variables lissées sur 12 mois
+  if (st.v < 7) { // format 7 : chaque dépense annuelle a sa sous-catégorie dans l'arbre ; livrets ; ordre de l'accueil
+    for (const a of st.annuals || []) if (!a.cat) a.cat = guessCat(st, a.name || '') || 'factures';
+    st.v = 7;
+  }
   // champs ajoutés plus tard : on complète sans écraser
   const base = defaultState(now);
   for (const k of Object.keys(base)) if (st[k] === undefined) st[k] = base[k];
@@ -332,6 +338,8 @@ export function proposeSplit(st, ops, ym, taxMonthly = 0) {
   // 3. épargne : 20 % du salaire, moins si le reste est trop serré (les dépenses annuelles en retard la réduisent d'abord)
   let savings = roundTo(salary * 0.2, 1000);
   if (available - savings < salary * 0.3) savings = Math.max(0, roundTo(available * 0.2, 1000));
+  const manual = st.plan.savingsManual;
+  if (manual !== null && manual !== undefined) savings = Math.min(manual, available); // fixé à la main
   // 4. le reste se partage entre les catégories sans paiement fixe (courses, transport, loisirs…),
   //    selon tes habitudes (2 mois connus) ou les poids de départ
   const pool = Math.max(0, available - savings);
@@ -353,7 +361,7 @@ export function proposeSplit(st, ops, ym, taxMonthly = 0) {
   // le montant des factures du mois s'ajoute tout seul (quotaOf) : on ne le stocke pas dans la catégorie
   const sumFam = (f) => spendCats.filter((c) => c.fam === f).reduce((x, c) => x + quotas[c.id] + bills.filter((b) => b.cat === c.id).reduce((t, b) => t + b.cents, 0), 0);
   const oblig = sumFam('oblig'), loisirs = sumFam('loisirs');
-  return { salary, oblig, loisirs, free: oblig + loisirs, bills, billsTotal, taxMonthly, annual, annualSave, annualDueNow, annualNeed: ann.need, savings, quotas, basedOnHabits: known };
+  return { salary, oblig, loisirs, free: oblig + loisirs, bills, billsTotal, savingsManual: manual ?? null, taxMonthly, annual, annualSave, annualDueNow, annualNeed: ann.need, savings, quotas, basedOnHabits: known };
 }
 const roundTo = (cents, step) => Math.max(0, Math.round(cents / step) * step);
 
@@ -529,6 +537,12 @@ function variableStatus(a, ym) {
   const monthsLeft = monthsBetween(ym, ymOf(first.date));
   return { monthsLeft, missing: 0, monthly: 0, ideal: 0, level: monthsLeft <= 0 ? 'maintenant' : 'facture', pct: 100,
     next: first.cents, nextBill: first, yearTotal: sched.reduce((x, b) => x + b.cents, 0), sched };
+}
+/** Sous-catégorie où apparaît une dépense annuelle (pas variable) dans l'arbre. */
+export function annualCat(st, a) {
+  if (a.repeat === 'variable') return billCat(st, a);
+  if (a.cat && st.cats.some((c) => c.id === a.cat)) return a.cat;
+  return st.cats.some((c) => c.id === 'factures') ? 'factures' : (st.cats.find((c) => c.fam === 'oblig') || st.cats[0]).id;
 }
 /** Sous-catégorie où compter une facture variable. */
 export function billCat(st, a) {
@@ -882,18 +896,20 @@ export function lastWeekOps(ops, today) {
 export function moneyTree(st, ops, ym, taxMonthly = 0) {
   const salary = st.profile.salary || 0;
   const leaf = (id, label, cents, extra = {}) => ({ id, label, cents, ...extra });
-  const catsOf = (fam) => st.cats.filter((c) => c.fam === fam).map((c) => leaf('cat:' + c.id, c.name, quotaOf(st, c, ym), { cat: c.id })).filter((x) => x.cents > 0);
   const plan = savingsPlan(st, ops, ym, taxMonthly);
-  const annName = (id) => ((st.annuals || []).find((a) => a.id === id) || {}).name || 'Dépense annuelle';
+  // dépenses annuelles : leur montant du mois apparaît dans la sous-catégorie choisie (assurance → Assurances et factures…)
+  const annOf = {};
+  const addAnn = (a, cents) => { if (!a || cents <= 0) return; const c = annualCat(st, a); annOf[c] = (annOf[c] || 0) + cents; };
+  for (const p of plan.parts.filter((x) => x.annual)) addAnn((st.annuals || []).find((a) => a.id === p.annual), p.cents);
+  let reserveLeft = (st.months[ym] && st.months[ym].annualReserve) || 0;
+  for (const a of annualPlan(st, ym, Infinity).dueNow) { const c = Math.min(reserveLeft, a.st.missing); addAnn(a, c); reserveLeft -= c; }
+  if (reserveLeft > 0) annOf.factures = (annOf.factures || 0) + reserveLeft;
+  const catsOf = (fam) => st.cats.filter((c) => c.fam === fam).map((c) => leaf('cat:' + c.id, c.name, quotaOf(st, c, ym) + (annOf[c.id] || 0), { cat: c.id, annual: annOf[c.id] || 0 })).filter((x) => x.cents > 0);
   const envName = (id) => (env(st, id) || {}).name || id;
-  const reserve = (st.months[ym] && st.months[ym].annualReserve) || 0;
-  const annualKids = plan.parts.filter((p) => p.annual).map((p) => leaf('ann:' + p.annual, annName(p.annual), p.cents, { annual: p.annual }));
-  if (reserve > 0) annualKids.push(leaf('ann:now', 'À payer ce mois-ci', reserve));
   const savingKids = plan.parts.filter((p) => p.id !== 'impots' && !p.annual).map((p) => leaf('env:' + p.id, envName(p.id), p.cents, { env: p.id }));
   const parts = [
     { id: 'oblig', label: 'Obligatoire', children: catsOf('oblig') },
     { id: 'impots', label: 'Impôts', children: taxMonthly > 0 ? [leaf('env:impots', 'Solde de septembre', taxMonthly, { env: 'impots' })] : [] },
-    { id: 'annuel', label: 'Dépenses annuelles', children: annualKids },
     { id: 'epargne', label: 'Épargne', children: savingKids },
     { id: 'loisirs', label: 'Loisirs', children: catsOf('loisirs') },
   ].map((p) => ({ ...p, cents: p.children.reduce((s, c) => s + c.cents, 0) })).filter((p) => p.cents > 0);
@@ -993,4 +1009,105 @@ export function catPace(st, ops, today) {
   }
   const rank = { bad: 0, warn: 1, info: 2 };
   return out.sort((a, b) => rank[a.level] - rank[b.level] || b.pct - a.pct);
+}
+
+// ---------- le mois en cours, depuis le salaire (widget « Il te reste ») ----------
+/**
+ * Le salaire du mois moins tout ce qui est déjà parti (dépenses, épargne virée, réserve du gaz lissé).
+ * Ce qui reste couvre ce qui doit encore partir ce mois-ci (loyer pas encore prélevé, épargne à virer…)
+ * et le quotidien. À la fin du mois, le reste est mis de côté : on repart de zéro le mois suivant.
+ */
+export function monthFlow(st, ops, ym, today, taxMonthly = 0) {
+  const inMonth = live(ops).filter((o) => o.date.startsWith(ym));
+  const income = inMonth.filter(isIncome).reduce((t, o) => t + o.cents, 0);
+  const base = income || st.profile.salary || 0;
+  const spent = inMonth.filter((o) => isExpense(o) && !o.billOf).reduce((t, o) => t + o.cents, 0)
+    + inMonth.filter((o) => o.kind === 'annuel').reduce((t, o) => t + (o.overflow || 0), 0);
+  const mo = st.months[ym] || {};
+  const smooth = activeAnnuals(st).filter((a) => a.repeat === 'variable' && (!a.smoothFrom || monthsBetween(a.smoothFrom, ym) >= 0)).reduce((t, a) => t + smoothAvg(a, ym), 0);
+  const savedOut = (mo.saved ? mo.savedTotal || 0 : 0) + (mo.extraSaved || 0);
+  const setAside = savedOut + smooth;
+  const reste = base - spent - setAside;
+  // ce qui doit encore partir ce mois-ci
+  const toGo = [];
+  const isNow = today && today.startsWith(ym);
+  if (isNow) {
+    for (const x of recStatus(st, ops, ym, today)) if (x.state === 'prevu') toGo.push({ label: x.r.label, cents: x.r.cents, date: x.date, kind: 'rec' });
+    if (!mo.saved && mo.validated) {
+      const plan = savingsPlan(st, ops, ym, taxMonthly);
+      if (plan.total > 0) toGo.push({ label: 'Épargne à virer', cents: plan.total, kind: 'save' });
+    }
+  }
+  const toGoTotal = toGo.reduce((t, x) => t + x.cents, 0);
+  const free = reste - toGoTotal;
+  const dim = daysInMonth(ym);
+  const day = isNow ? Number(today.slice(8, 10)) : dim;
+  const daysLeft = dim - day + 1;
+  return { base, fromIncome: income > 0, spent, setAside, savedOut, smooth, reste, toGo, toGoTotal, free, daysLeft,
+    perDay: daysLeft > 0 ? Math.floor(Math.max(0, free) / daysLeft / 100) * 100 : 0, pct: base ? Math.min(100, Math.round(((base - Math.max(0, reste)) / base) * 100)) : 0 };
+}
+
+// ---------- livrets : solde noté à la main ↔ enveloppes de l'app ----------
+/*
+ * Le solde d'un livret est noté à la main de temps en temps (noted, notedAt). À ce moment-là, l'app
+ * retient ce que contenait chaque enveloppe rangée dedans (snap). Ensuite, ce qui entre ou sort de ces
+ * enveloppes dans l'app (épargne du mois virée, dépense payée avec l'épargne) est supposé suivi sur le
+ * livret : le solde estimé = solde noté + ces mouvements. L'écart entre le solde et ce qui est rangé
+ * ne bouge donc que si on note un nouveau solde : c'est lui qu'il faut expliquer.
+ */
+/** Ce qui peut être rangé dans un livret : enveloppes d'épargne et cagnottes des dépenses annuelles. */
+export function holders(st) {
+  return [
+    ...st.envelopes.map((e) => ({ key: 'env:' + e.id, env: e.id, label: e.name, h: e })),
+    ...activeAnnuals(st).filter((a) => a.repeat !== 'variable').map((a) => ({ key: 'ann:' + a.id, annual: a.id, label: a.name, h: a })),
+  ];
+}
+export const holderByKey = (st, key) => holders(st).find((x) => x.key === key) || null;
+const accOf = (st, id) => (st.accounts || []).find((a) => a.id === id) || null;
+/**
+ * Un livret : son solde (noté, puis suivi), et à quoi sert chaque euro d'après l'app.
+ * gap > 0 : de l'argent sur le livret pas encore rangé ; gap < 0 : l'app compte plus que ce qu'il y a.
+ */
+export function accountView(st, acc) {
+  const mine = holders(st).filter((x) => x.h.account === acc.id);
+  const snap = acc.snap || {};
+  const moved = mine.reduce((t, x) => t + (x.h.saved || 0) - (snap[x.key] ?? (x.h.saved || 0)), 0);
+  const slices = mine.filter((x) => (x.h.saved || 0) > 0).map((x) => ({ key: x.key, env: x.env, annual: x.annual, label: x.label, cents: x.h.saved }));
+  const assigned = slices.reduce((t, x) => t + x.cents, 0);
+  const noted = acc.noted || 0;
+  const balance = noted + moved;
+  const gap = balance - assigned;
+  return { acc, slices, assigned, noted, moved, balance, gap, status: Math.abs(gap) < 100 ? 'ok' : gap > 0 ? 'libre' : 'manque' };
+}
+/** Noter le vrai solde d'un livret (lu dans l'app de la banque). */
+export function noteBalance(st, acc, cents, date) {
+  acc.noted = cents; acc.notedAt = date;
+  acc.snap = {};
+  for (const x of holders(st)) if (x.h.account === acc.id) acc.snap[x.key] = x.h.saved || 0;
+}
+/** Dire dans quel livret est l'argent d'une enveloppe (accId null : nulle part). Le solde du livret ne bouge pas. */
+export function placeHolder(st, key, accId) {
+  const x = holderByKey(st, key);
+  if (!x) return;
+  const old = accOf(st, x.h.account);
+  if (old && old.snap) delete old.snap[key];
+  const acc = accOf(st, accId);
+  if (acc) { x.h.account = acc.id; acc.snap = acc.snap || {}; acc.snap[key] = x.h.saved || 0; } else delete x.h.account;
+}
+/**
+ * Ranger dans une enveloppe de l'argent qui est déjà sur le livret (cents > 0), ou dire qu'il en est sorti
+ * sans passer par l'app (cents < 0) : l'enveloppe change, le solde du livret non.
+ */
+export function adjustInAccount(st, acc, key, cents) {
+  if (holderByKey(st, key)?.h.account !== acc.id) placeHolder(st, key, acc.id);
+  const x = holderByKey(st, key);
+  const real = Math.max(-(x.h.saved || 0), cents);
+  x.h.saved = (x.h.saved || 0) + real;
+  acc.snap[key] = (acc.snap[key] || 0) + real;
+  return real;
+}
+/** L'épargne de l'app qui n'est rangée dans aucun livret. */
+export function unplacedSavings(st) {
+  const ids = new Set((st.accounts || []).map((a) => a.id));
+  return holders(st).filter((x) => (x.h.saved || 0) > 0 && !ids.has(x.h.account)).map((x) => ({ key: x.key, env: x.env, annual: x.annual, label: x.label, cents: x.h.saved }));
 }
