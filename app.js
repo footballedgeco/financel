@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -535,7 +535,7 @@ function alerts() {
     if (u.kind === 'rec' || u.cents < 5000) continue;
     const n = M.daysBetween(td, u.date);
     out.push({ key: 'soon:' + u.label + u.date, level: 'info', title: u.monthOnly ? `${u.label} tombe en ${M.monthName(u.date.slice(0, 7))}` : `Facture dans ${plural(n, 'jour', 'jours')}`,
-      text: u.monthOnly ? `${euro(u.cents)}${u.missing ? `, il manque ${euro(u.missing)} dans sa cagnotte` : ', sa cagnotte est prête'}.` : `${u.label} : ${u.approx ? 'environ ' : ''}${euro(u.cents)} ${u.approx ? 'vers' : ''} le ${dd(u.date)}. ${(() => { const a = annualById(u.annual); const r = a ? M.smoothReserve(a, u.date.slice(0, 7), { withPredicted: true }) + u.cents : 0; return a ? (r >= u.cents ? ` Ta réserve lissée la couvre (${euro(r)}).` : ` Ta réserve lissée n’aura que ${euro(Math.max(0, r))} : le compte avancera ${euro(u.cents - Math.max(0, r))}.`) : ''; })()}`,
+      text: u.monthOnly ? `${euro(u.cents)}${u.smooth ? (u.advance ? `, lissée : ton compte avancera ${euro(u.advance)}, remboursés par les mois suivants` : ', lissée : sa cagnotte est prête') : u.missing ? `, il manque ${euro(u.missing)} dans sa cagnotte` : ', sa cagnotte est prête'}.` : `${u.label} : ${u.approx ? 'environ ' : ''}${euro(u.cents)} ${u.approx ? 'vers' : ''} le ${dd(u.date)}. ${(() => { const a = annualById(u.annual); const r = a ? M.smoothReserve(a, u.date.slice(0, 7), { withPredicted: true }) + u.cents : 0; return a ? (r >= u.cents ? ` Ta réserve lissée la couvre (${euro(r)}).` : ` Ta réserve lissée n’aura que ${euro(Math.max(0, r))} : le compte avancera ${euro(u.cents - Math.max(0, r))}.`) : ''; })()}`,
       btn: 'Voir', act: () => go('annuelEdit', { id: u.annual }) });
   }
   const rank = { bad: 0, warn: 1, info: 2 };
@@ -558,13 +558,13 @@ function dashboard() {
 function nextDays() {
   const td = today();
   const list = M.upcoming(ST, OPS, td, 30);
-  const total = list.reduce((t, u) => t + (u.kind === 'annual' ? (u.missing || 0) : u.cents), 0);
+  const total = list.reduce((t, u) => t + (u.kind === 'annual' ? (u.smooth ? u.advance : u.missing || 0) : u.cents), 0);
   const short = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
   return h('section', { class: 'card' },
     h('div', { class: 'between' }, h('h2', null, 'Les 30 prochains jours'), list.length ? h('span', { class: 'amt' }, euro(total)) : null),
     list.length ? h('ul', { class: 'list upc' }, list.slice(0, 8).map((u) => h('li', { class: 'item' },
       h('span', { class: 'ud' }, u.monthOnly ? cap(M.monthName(u.date.slice(0, 7))).slice(0, 4) + '.' : short(u.date)),
-      h('span', { style: 'flex:1;min-width:0' }, u.label, h('span', { class: 'sub' }, u.kind === 'rec' ? 'paiement récurrent' : u.kind === 'bill' ? (u.approx ? 'facture prévue · payée par la réserve lissée' : 'facture reçue · payée par la réserve lissée') : u.missing ? `dépense annuelle · il manque ${euro(u.missing)}` : 'dépense annuelle · cagnotte prête')),
+      h('span', { style: 'flex:1;min-width:0' }, u.label, h('span', { class: 'sub' }, u.kind === 'rec' ? 'paiement récurrent' : u.kind === 'bill' ? (u.approx ? 'facture prévue · payée par la réserve lissée' : 'facture reçue · payée par la réserve lissée') : u.smooth ? `dépense annuelle lissée${u.advance ? ` · le compte avance ${euro(u.advance)}` : ' · cagnotte prête'}` : u.missing ? `dépense annuelle · il manque ${euro(u.missing)}` : 'dépense annuelle · cagnotte prête')),
       h('span', { class: 'amt' }, (u.approx ? '≈ ' : '') + euro(u.cents)))))
       : h('p', { class: 'small' }, 'Aucun paiement prévu dans les 30 prochains jours.'),
     list.length ? h('p', { class: 'small' }, 'Ces montants sont déjà prévus : dans ton budget du mois pour les paiements récurrents, dans leur réserve pour le gaz et les dépenses annuelles.') : null);
@@ -2575,8 +2575,8 @@ S.annuel = () => {
       p.list.map((a) => h('button', { class: 'card annual', onclick: () => go('annuelEdit', { id: a.id }) },
         h('div', { class: 'between' }, h('strong', null, a.name), h('span', { class: 'amt' }, euro(a.cents))),
         h('div', { class: 'between' }, h('span', { class: 'small' }, dueText(a)), levelBadge(a.st.level)),
-        a.repeat === 'variable' ? null : bar(a.saved || 0, a.cents, a.st.level === 'pret' || a.st.level === 'tranquille' ? 'acc' : C.LEVELS[a.st.level].kind),
-        h('span', { class: 'small' }, a.repeat === 'variable' ? `${a.st.nextBill && a.st.nextBill.known ? 'Prochaine facture' : 'Prévue'} : ${euro(a.st.next)} ${a.st.nextBill && a.st.nextBill.known ? 'le' : 'vers le'} ${frDate(a.st.nextBill ? a.st.nextBill.date : a.due + '-01')}. Lissée : ${euro(M.smoothAvg(a, thisMonth()))} par mois dans ${(M.catById(ST, M.billCat(ST, a)) || {}).name || 'Obligatoire'}, réserve ${euro(M.smoothReserve(a, thisMonth()))}.` : a.st.level === 'pret' ? `${euro(a.saved)} prêts : la cagnotte est pleine.` : `${euro(a.saved || 0)} prêts · ${a.st.monthsLeft > 0 ? euro(a.st.monthly) + ' par mois jusqu’à l’échéance' : 'il manque ' + euro(a.st.missing)}`))),
+        a.repeat === 'variable' ? null : bar(Math.max(0, a.saved || 0), a.cents, a.st.level === 'pret' || a.st.level === 'tranquille' ? 'acc' : C.LEVELS[a.st.level].kind),
+        h('span', { class: 'small' }, a.repeat === 'variable' ? `${a.st.nextBill && a.st.nextBill.known ? 'Prochaine facture' : 'Prévue'} : ${euro(a.st.next)} ${a.st.nextBill && a.st.nextBill.known ? 'le' : 'vers le'} ${frDate(a.st.nextBill ? a.st.nextBill.date : a.due + '-01')}. Lissée : ${euro(M.smoothAvg(a, thisMonth()))} par mois dans ${(M.catById(ST, M.billCat(ST, a)) || {}).name || 'Obligatoire'}, réserve ${euro(M.smoothReserve(a, thisMonth()))}.` : a.st.smooth ? `Lissée : ${euro(a.st.monthly)} par mois dans ${(M.catById(ST, M.annualCat(ST, a)) || {}).name || 'sa catégorie'} · cagnotte ${(a.saved || 0) < 0 ? `en avance de ${euro(-a.saved)} (remboursée chaque mois)` : euro(a.saved || 0)}${a.st.advance ? ` · le compte avancera ${euro(a.st.advance)} en ${M.monthName(a.due)}` : ''}` : a.st.level === 'pret' ? `${euro(a.saved)} prêts : la cagnotte est pleine.` : `${euro(a.saved || 0)} prêts · ${a.st.monthsLeft > 0 ? euro(a.st.monthly) + ' par mois jusqu’à l’échéance' : 'il manque ' + euro(a.st.missing)}`))),
     ] : h('section', { class: 'card center empty' },
       h('div', { class: 'emoji', 'aria-hidden': 'true' }, icon('annuel', 40)),
       h('h2', null, 'Aucune dépense annuelle pour l’instant'),
@@ -2638,7 +2638,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
   const preview = h('p', { class: 'msg' });
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Fréquence' });
   const drawSeg = () => seg.replaceChildren(...[['annuel', 'Chaque année'], ['une-fois', 'Une fois'], ['variable', 'Variable']].map(([k, l]) => h('button', { class: k === repeat ? 'on' : '', 'aria-pressed': String(k === repeat), onclick: () => {
-    repeat = k; drawSeg(); drawCatHelp(); yearBox.hidden = k !== 'une-fois'; varBox.hidden = k !== 'variable'; fixedBox.hidden = k === 'variable'; savedBox().hidden = k === 'variable'; segHelp.textContent = SEG_HELP[k]; upd();
+    repeat = k; drawSeg(); drawCatHelp(); smoothBox.hidden = k !== 'annuel'; yearBox.hidden = k !== 'une-fois'; varBox.hidden = k !== 'variable'; fixedBox.hidden = k === 'variable'; savedBox().hidden = k === 'variable'; segHelp.textContent = SEG_HELP[k]; upd();
   } }, l)));
   const savedBox = () => document.querySelector('.savedbox');
   const SEG_HELP = { annuel: 'Même montant, même mois, chaque année.', 'une-fois': 'Une grosse dépense prévue à une date, une seule fois.', variable: 'Une facture qui revient souvent mais change de montant et de date : gaz, électricité, eau. Comptée le mois où elle tombe.' };
@@ -2667,12 +2667,17 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
     varPreview.replaceChildren();
     const c = readAmount('aa'); const saved = readAmount('as') || 0;
     if (!c) { preview.textContent = 'Indique le montant : l’app calcule combien mettre de côté chaque mois.'; preview.className = 'msg'; return; }
-    const s = M.annualStatus({ cents: c, saved, due: dueOf() }, thisMonth());
+    const s = M.annualStatus({ cents: c, saved, due: dueOf(), repeat, smooth: repeat === 'annuel' && smoothCb.checked }, thisMonth());
     const L = C.LEVELS[s.level];
     preview.className = 'msg ' + L.kind;
-    preview.textContent = s.level === 'pret' ? 'Déjà prête : rien à mettre de côté.' : s.monthsLeft > 0 ? `${L.name} : ${euro(s.monthly)} par mois pendant ${plural(s.monthsLeft, 'mois', 'mois')}, et elle sera prête en ${M.monthName(dueOf())}.` : `Elle tombe ce mois-ci : il manquera ${euro(s.missing)}.`;
+    preview.textContent = s.smooth ? `Lissée : ${euro(s.monthly)} par mois, chaque mois, comptés dans sa sous-catégorie. ${s.advance ? `En ${M.monthName(dueOf())}, sa cagnotte aura ${euro(c - s.advance)} : ton compte avancera ${euro(s.advance)}, remboursés par les mois suivants.` : `Elle sera prête en ${M.monthName(dueOf())}.`}` : s.level === 'pret' ? 'Déjà prête : rien à mettre de côté.' : s.monthsLeft > 0 ? `${L.name} : ${euro(s.monthly)} par mois pendant ${plural(s.monthsLeft, 'mois', 'mois')}, et elle sera prête en ${M.monthName(dueOf())}.` : `Elle tombe ce mois-ci : il manquera ${euro(s.missing)}.`;
   };
   const amt = amountInput('aa', a.cents); const sv = amountInput('as', a.saved);
+  const smoothCb = h('input', { type: 'checkbox', id: 'asm', checked: !!a.smooth });
+  smoothCb.addEventListener('change', () => upd());
+  const smoothBox = h('div', { class: 'smoothbox', hidden: repeat !== 'annuel' },
+    h('label', { class: 'check' }, smoothCb, h('span', null, h('strong', null, 'Lisser sur l’année'))),
+    h('p', { class: 'small' }, 'Le même montant chaque mois (1/12), même si la facture tombe bientôt. Le mois de la facture, sa cagnotte paie tout : si elle n’est pas encore pleine, ton compte avance la différence, et les mois suivants la remboursent.'));
   for (const el of [amt, sv, month, yearSel]) { el.addEventListener('input', upd); el.addEventListener('change', upd); }
   const fixedBox = h('div', { class: 'varbox', hidden: repeat === 'variable' }, h('label', null, 'Combien (€) ?', amt), h('label', null, 'Quel mois ?', month));
   drawSeg(); drawCatHelp();
@@ -2687,6 +2692,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
     seg, segHelp,
     fixedBox,
     yearBox,
+    smoothBox,
     h('label', null, 'Rangée dans', billCatSel), catHelp,
     varBox,
     h('label', { class: 'savedbox', hidden: repeat === 'variable' }, h('span', null, rich('Déjà mis de côté pour elle (€), dans sa [cagnotte]')), sv),
@@ -2705,7 +2711,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       } else {
         const c = readAmount('aa');
         if (!name.value.trim() || !c) return toast('Indique un nom et un montant.');
-        Object.assign(a, { name: name.value.trim(), cents: c, due: dueOf(), repeat, saved: readAmount('as') || 0, active: true, cat: billCatSel.value });
+        Object.assign(a, { name: name.value.trim(), cents: c, due: dueOf(), repeat, saved: readAmount('as') || 0, active: true, cat: billCatSel.value, smooth: repeat === 'annuel' && smoothCb.checked });
       }
       if (isNew) { a.id = 'a-' + uid().slice(0, 8); ST.annuals.push(a); }
       ST.flags.annualIntro = true;

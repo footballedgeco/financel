@@ -230,6 +230,7 @@ export const LEVELS = {
   rattraper: { name: 'À rattraper', kind: 'warn', text: 'Un peu de retard : un peu plus chaque mois pour la rattraper.' },
   tranquille: { name: 'Tranquille', kind: 'ok', text: 'À ce rythme, elle sera prête à temps.' },
   facture: { name: 'Lissée', kind: 'ok', text: 'Sa moyenne mensuelle sur 12 mois est comptée chaque mois ; la vraie facture est payée par cette réserve.' },
+  lisse: { name: 'Lissée', kind: 'ok', text: '1/12 du montant est mis de côté chaque mois ; la cagnotte paie la facture entière, même si elle n’est pas encore pleine.' },
   pret: { name: 'Prête', kind: 'ok', text: 'La cagnotte est pleine. Plus rien à mettre de côté.' },
 };
 
