@@ -1,5 +1,5 @@
 // Contenu fixe de l'app : catégories de départ, paramètres fiscaux, leçons, questionnaire, lexique.
-// Rien ici n'est personnel. À mettre à jour une fois par an (impôts) ou quand les règles changent.
+// Rien ici n'est personnel. À mettre à jour quand les règles changent.
 
 // ---------- catégories ----------
 // Trois grandes familles. Les deux premières sont des catégories de dépenses (fam), chacune avec un montant par mois
@@ -27,15 +27,15 @@ export const DEFAULT_CATS = [
   { id: 'sorties', name: 'Sorties', fam: 'loisirs', w: 10, color: 'lilac' },
   { id: 'cadeaux', name: 'Cadeaux', fam: 'loisirs', w: 5, color: 'peach' },
   { id: 'maison', name: 'Maison', fam: 'loisirs', w: 6, color: 'lilac' },
+  { id: 'plaisirs', name: 'Plaisirs', fam: 'loisirs', w: 0, color: 'rose' }, // reçoit ce qui reste après les autres loisirs
   { id: 'autre', name: 'Autre', fam: 'loisirs', w: 4, color: 'grey' }, // « Autre » + quelques mots
 ];
-// Enveloppes d'épargne de départ. kind : coussin (cible 3 mois d'obligatoire), impots, invest, projet (montant + date),
+// Enveloppes d'épargne de départ. kind : coussin (cible 3 mois d'obligatoire), invest, projet (montant + date),
 // pot (un montant fixe chaque mois, dépensé quand il faut : imprévus, voyage…).
 export const DEFAULT_ENVELOPES = [
   { id: 'coussin', kind: 'coussin', name: 'Coussin de sécurité', saved: 0, target: 0 },
   { id: 'imprevus', kind: 'pot', name: 'Imprévus', saved: 0, monthly: 3000 },
   { id: 'voyage', kind: 'pot', name: 'Voyage', saved: 0, monthly: 0 },
-  { id: 'impots', kind: 'impots', name: 'Impôts de septembre', saved: 0 },
   { id: 'invest', kind: 'invest', name: 'Investissement', saved: 0 },
 ];
 // Catégorie créée seulement si un emprunt est en cours.
@@ -44,19 +44,6 @@ export const LOAN_CAT = { id: 'pret-remb', name: 'Remboursement d’emprunt', fa
 export const QUICK_CATS = ['courses', 'restos', 'transport', 'sorties', 'shopping'];
 export const COLORS = ['mint', 'sky', 'peach', 'lilac', 'rose', 'sand', 'grey'];
 
-// ---------- impôts (salarié, 1 part) ----------
-// Barème de la loi de finances pour 2026 (revenus 2025), source service-public.gouv.fr.
-// La loi de finances 2027 fixera celui des revenus 2026 : mettre à jour cette table quand il paraît.
-export const TAX = {
-  label: 'barème 2026 (revenus 2025)',
-  brackets: [ // [jusqu'à (€), taux]
-    [11600, 0], [29579, 0.11], [84577, 0.30], [181917, 0.41], [Infinity, 0.45],
-  ],
-  abattement: { rate: 0.10, min: 504, max: 14426 }, // frais professionnels forfaitaires
-  decote: { seuil: 1982, forfait: 897, taux: 0.4525 }, // célibataire
-  recouvrementMin: 61, // en dessous, l'impôt n'est pas réclamé
-  etalementSeuil: 300, // au-delà, le solde est prélevé de septembre à décembre
-};
 
 // ---------- investissement ----------
 export const SCENARIOS = [
@@ -212,9 +199,6 @@ export const TERMS = {
   'ETF': 'Fonds qui copie un indice boursier (par exemple les grandes entreprises du monde). Très diversifié et peu de frais.',
   'PEA': 'Plan d’épargne en actions : enveloppe pour placer en actions, sans impôt sur les gains après 5 ans.',
   'assurance-vie': 'Enveloppe d’épargne souple : fonds sans risque ou placements en bourse, avantageuse après 8 ans.',
-  'taux neutre': 'Taux d’impôt que ton employeur applique tant que les impôts ne connaissent pas encore tes revenus. Il est souvent trop bas : le reste se paie l’année suivante.',
-  'net imposable': 'Ligne de ta fiche de paie qui sert à calculer l’impôt. Elle est un peu plus haute que le net payé.',
-  'prélèvement à la source': 'L’impôt retiré directement de ton salaire chaque mois par ton employeur.',
   'coussin pour imprévus': 'De l’argent mis de côté sur un livret pour payer une panne, un médecin ou un mois difficile sans t’endetter. Cible : 3 mois de dépenses obligatoires.',
   'dépense annuelle': 'Une facture qui tombe une fois par an (assurance, taxe, abonnement à l’année). L’app la prépare un peu chaque mois pour qu’elle ne te surprenne pas.',
   'cagnotte': 'L’argent déjà mis de côté pour une dépense précise. Il reste sur ton livret jusqu’au jour où la facture tombe.',
@@ -238,7 +222,6 @@ export const LEVELS = {
 export const PARTS = {
   salaire: { color: 'accent', text: 'Ton salaire net du mois, le point de départ de toute la répartition.' },
   oblig: { color: 'lilac', text: 'Ce qu’il faut payer quoi qu’il arrive : loyer, énergie, téléphone, courses, transport. Les paiements fixes sont comptés d’office.' },
-  impots: { color: 'sand', text: 'Ce qui manque à l’impôt prélevé sur ta paie. On le met de côté jusqu’en août pour le solde de septembre.' },
   annuel: { color: 'peach', text: 'Les factures qui tombent une fois par an. Un peu chaque mois, la plus proche d’abord, pour ne jamais être surprise.' },
   epargne: { color: 'sky', text: 'L’argent mis de côté, rangé par but : imprévus, voyage, coussin de sécurité, puis investir. À virer sur ton livret.' },
   loisirs: { color: 'rose', text: 'Ce que tu choisis de dépenser : shopping, restos, sorties, cadeaux. Avec l’obligatoire, c’est le « Il te reste » de l’accueil.' },
