@@ -9,7 +9,7 @@ const st0 = () => { const s = M.defaultState(new Date('2026-12-01T10:00:00Z')); 
 test('migration du prototype : rien ne se perd', () => {
   const ops = [{ id: 'a', date: '2026-12-18', cents: 4280, origin: 'raccourci' }, { id: 'b', date: '2026-12-18', cents: 180000, sens: 'in', origin: 'manuel' }];
   const { st, fixed } = M.migrateState(null, ops);
-  assert.equal(st.v, 9);
+  assert.equal(st.v, 10);
   assert.equal(ops[0].sens, 'out');
   assert.equal(ops[1].kind, 'revenu');
   assert.equal(fixed.length, 2);
@@ -167,7 +167,7 @@ test('« il te reste » depuis le salaire, livrets reliés à l’onglet Épargn
   assert.equal(M.accountView(s, cc, 65000).gap, 5000);
 });
 
-test('arbre : obligatoire, puis épargne lissée par projet, puis loisirs par ordre alphabétique, le reste dans Plaisirs', () => {
+test('arbre : obligatoire, puis épargne lissée par projet, puis les autres catégories, le reste dans Plaisirs', () => {
   const s = st0(); // salaire 1 800 €
   for (const c of s.cats) c.quota = 0;
   s.cats.find((c) => c.id === 'loyer').quota = 65000;
@@ -187,15 +187,20 @@ test('arbre : obligatoire, puis épargne lissée par projet, puis loisirs par or
   assert.equal(t.parts.reduce((x, y) => x + y.cents, 0), 180000);
   assert.equal(t.parts.find((x) => x.id === 'marge'), undefined);
   assert.equal(t.parts.find((x) => x.id === 'epargne').children[0].cents, 10000);
-  // pas assez pour tout : « Manger dehors » (M) passe avant « Shopping » (S)
+  // pas assez pour tout : rien n'est rogné en douce, le manque est montré pour qu'on choisisse où le prendre
   s.profile.salary = 118000;
   p = M.monthPlan(s, '2026-12');
-  assert.equal(p.alloc.restos, 13000); assert.equal(p.alloc.shopping, 0); assert.equal(p.alloc.plaisirs, 0);
-  // salaire trop court : il manque, comblé par une enveloppe
+  assert.equal(p.alloc.restos, 15000); assert.equal(p.alloc.shopping, 20000); assert.equal(p.alloc.plaisirs, 0);
+  assert.equal(p.deficit, 22000);
+  M.applyMoves(s, '2026-12', 'month', 'take', [{ key: 'cat:shopping', cents: 20000 }, { key: 'env:v', cents: 2000 }]);
+  assert.equal(M.monthPlan(s, '2026-12').deficit, 0);
+  assert.equal(M.monthPlan(s, '2027-01').alloc.shopping, 20000); // ce mois-ci seulement
+  // salaire trop court : comblé par l'épargne déjà faite
+  s.months = {};
   s.profile.salary = 100000;
-  assert.equal(M.budgetBalance(s, '2026-12').deficit, 5000);
+  assert.equal(M.budgetBalance(s, '2026-12').deficit, 40000);
   M.env(s, 'coussin').saved = 50000;
-  M.coverDeficit(s, '2026-12', 'coussin', 5000);
+  M.coverDeficit(s, '2026-12', 'coussin', 40000);
   assert.equal(M.budgetBalance(s, '2026-12').deficit, 0);
 });
 
@@ -206,14 +211,23 @@ test('budget dépassé : la différence est prise où on veut, ce mois-ci seulem
   s.cats.find((c) => c.id === 'shopping').quota = 20000;
   const ops = [{ id: '1', date: '2026-12-10', cents: 35000, sens: 'out', cat: 'courses' }];
   const src = M.overspendSources(s, ops, '2026-12', '2026-12-20', 'courses');
-  assert.ok(src.some((x) => x.type === 'save'));
-  M.coverOverspend(s, '2026-12', 'courses', [{ type: 'cat', id: 'shopping', cents: 3000 }, { type: 'save', id: 'save', cents: 2000 }]);
+  assert.ok(src.some((x) => x.key === 'env:imprevus'));
+  assert.ok(!src.some((x) => x.key === 'cat:courses'));
+  M.coverOverspend(s, '2026-12', 'courses', [{ key: 'cat:shopping', cents: 3000 }, { key: 'env:imprevus', cents: 2000 }]);
   const sum = M.monthSummary(s, ops, '2026-12', '2026-12-20');
   assert.equal(sum.cats.find((c) => c.id === 'courses').left, 0);
   assert.equal(sum.cats.find((c) => c.id === 'shopping').quota, 17000);
   assert.equal(M.savingsPlan(s, ops, '2026-12').parts.find((p) => p.id === 'imprevus').cents, 1000);
   // le mois suivant : retour aux montants par défaut
   assert.equal(M.monthSummary(s, [], '2027-01', '2027-01-02').cats.find((c) => c.id === 'courses').quota, 30000);
+  // le paiement est corrigé à 32 € de moins : 30 € ne servent plus, on propose de les rendre
+  ops[0].cents = 32000;
+  const back = M.raisedBack(s, ops, '2026-12', '2026-12-20');
+  assert.deepEqual(back.map((x) => [x.id, x.cents, x.back]), [['courses', 3000, 32000]]);
+  M.giveBack(s, '2026-12', 'courses', 3000, [{ key: 'cat:shopping', cents: 3000 }]);
+  assert.equal(M.quotaOf(s, M.catById(s, 'courses'), '2026-12'), 32000);
+  assert.equal(M.quotaOf(s, M.catById(s, 'shopping'), '2026-12'), 20000);
+  assert.deepEqual(M.raisedBack(s, ops, '2026-12', '2026-12-20'), []);
 });
 
 test('tous les X mois, et objectif d’épargne qui se recalcule', () => {
@@ -234,7 +248,7 @@ test('migration vers le format 3 : dépenses annuelles ajoutées sans rien perdr
   const old = M.defaultState(new Date('2026-12-01'));
   old.v = 2; delete old.annuals; delete old.flags; delete old.plan.annual; old.profile.salary = 123400;
   const { st } = M.migrateState(old, []);
-  assert.equal(st.v, 9);
+  assert.equal(st.v, 10);
   assert.deepEqual(st.annuals, []);
   assert.equal(st.plan.annual, 0);
   assert.equal(st.profile.salary, 123400);
@@ -326,7 +340,7 @@ test('format 6 : le gaz passe en lissé, les factures déjà ajoutées sortent d
   old.annuals = [{ id: 'g', name: 'Gaz', repeat: 'variable', fixed: 0, active: true, cat: 'gaz', bills: [{ from: '2026-08-01', to: '2026-09-30', cents: 10000, billed: '2026-10-10', paid: true }] }];
   const ops = [{ id: 'b', date: '2026-12-02', cents: 9000, sens: 'out', origin: 'recurrent', cat: 'gaz', billOf: 'g' }];
   const { st, fixed } = M.migrateState(old, ops, new Date('2026-12-20'));
-  assert.equal(st.v, 9);
+  assert.equal(st.v, 10);
   assert.equal(st.annuals[0].smoothFrom, '2026-12');
   assert.equal(ops[0].kind, 'facture');
   assert.ok(fixed.includes(ops[0]));
@@ -345,7 +359,7 @@ test('format 5 : récurrents reliés aux nouvelles sous-catégories, cagnotte du
   old.annuals = [{ id: 'g', name: 'Gaz et électricité', repeat: 'variable', saved: 12000, active: true, bills: [] }];
   const { st } = M.migrateState(old, [], new Date('2026-12-19'));
   const cat = (id) => st.recurrents.find((r) => r.id === id).cat;
-  assert.equal(st.v, 9);
+  assert.equal(st.v, 10);
   assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(cat), ['mobile', 'wifi', 'abonnements', 'loyer', 'factures']);
   assert.equal(st.annuals[0].cat, 'gaz');
   assert.equal(st.annuals[0].autoFrom, '2026-12');
@@ -368,7 +382,7 @@ test('format 4 : trois familles, rien ne se perd', () => {
   const ops = [{ id: '1', date: '2026-11-03', cents: 4500, sens: 'out', cat: 'imprevus' }, { id: '2', date: '2026-11-04', cents: 3000, sens: 'out', cat: 'c-x' }];
   const { st } = M.migrateState(old, ops);
   const fam = (id) => st.cats.find((c) => c.id === id)?.fam;
-  assert.equal(st.v, 9);
+  assert.equal(st.v, 10);
   assert.equal(fam('courses'), 'oblig');
   assert.equal(fam('sorties'), 'loisirs');
   assert.equal(fam('cadeaux'), 'loisirs');
@@ -505,4 +519,24 @@ test('répartition par défaut : un budget changé ce mois-ci revient au défaut
   assert.equal(M.quotaOf(s, courses, '2027-01'), def);
   assert.ok(sum('2026-12') <= s.profile.salary, 'l’arbre ne dépasse pas le salaire');
   assert.equal(M.monthPlan(s, '2026-12').loisirs, M.monthPlan(s, '2027-01').loisirs - 5000);
+});
+
+test('catégories ajoutées : une nouvelle catégorie a sa branche dans l’arbre, la redistribution est libre', () => {
+  const s = st0();
+  s.families.push({ id: 'f-anim', name: 'Animaux', help: '', color: 'mint' });
+  s.cats.push({ id: 'c-croq', name: 'Croquettes', fam: 'f-anim', quota: 4000, color: 'mint' });
+  M.catById(s, 'shopping').quota = 10000;
+  const t = M.moneyTree(s, [], '2026-12');
+  const anim = t.parts.find((p) => p.id === 'f-anim');
+  assert.equal(anim.cents, 4000);
+  assert.equal(anim.children[0].label, 'Croquettes');
+  // 100 € de plus pour un projet ce mois-ci : 30 sur Plaisirs, 20 sur Croquettes, 50 sur Shopping
+  const before = M.monthPlan(s, '2026-12');
+  M.shiftLine(s, '2026-12', 'month', 'env:coussin', 10000);
+  M.applyMoves(s, '2026-12', 'month', 'take', [{ key: 'cat:plaisirs', cents: 3000 }, { key: 'cat:c-croq', cents: 2000 }, { key: 'cat:shopping', cents: 5000 }]);
+  const after = M.monthPlan(s, '2026-12');
+  assert.equal(after.savings, before.savings + 10000);
+  assert.equal(after.alloc['c-croq'], 2000);
+  assert.equal(after.alloc.plaisirs, before.alloc.plaisirs - 3000);
+  assert.equal(M.moneyTree(s, [], '2026-12').parts.reduce((x, p) => x + p.cents, 0), s.profile.salary);
 });

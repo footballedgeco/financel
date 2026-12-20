@@ -2,12 +2,15 @@
 // Rien ici n'est personnel. À mettre à jour quand les règles changent.
 
 // ---------- catégories ----------
-// Trois grandes familles. Les deux premières sont des catégories de dépenses (fam), chacune avec un montant par mois
-// et un feu vert / orange / rouge. La troisième, l'épargne, ce sont les enveloppes (coussin, imprévus, voyage…).
-export const FAMILIES = {
-  oblig: { name: 'Obligatoire', help: 'Ce qu’il faut payer quoi qu’il arrive : loyer, énergie, téléphone, courses, transport.' },
-  loisirs: { name: 'Loisirs', help: 'Ce que tu choisis de dépenser : shopping, restos, sorties, cadeaux.' },
-};
+// Les catégories (familles) de dépenses : Obligatoire et Loisirs au départ, l'utilisatrice peut en ajouter.
+// Chacune contient des sous-catégories (cats.fam) avec un montant par mois et un feu vert / orange / rouge.
+// L'épargne, ce sont les enveloppes (coussin, imprévus, voyage…) : une catégorie à part.
+export const DEFAULT_FAMILIES = [
+  { id: 'oblig', name: 'Obligatoire', help: 'Ce qu’il faut payer quoi qu’il arrive : loyer, énergie, téléphone, courses, transport.', color: 'lilac' },
+  { id: 'loisirs', name: 'Loisirs', help: 'Ce que tu choisis de dépenser : shopping, restos, sorties, cadeaux. « Plaisirs » reçoit ce qui reste du salaire.', color: 'rose' },
+];
+// couleurs proposées pour une nouvelle catégorie (variables --f-…)
+export const FAM_COLORS = ['peach', 'mint', 'sand', 'grey', 'accent'];
 export const EPARGNE = { name: 'Épargne', help: 'L’argent mis de côté, rangé par but : coussin de sécurité, imprévus, voyage, investir.' };
 
 // w : poids de départ pour partager le budget (les deux premiers mois, avant de connaître tes habitudes).
