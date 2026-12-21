@@ -9,7 +9,7 @@ const st0 = () => { const s = M.defaultState(new Date('2026-12-01T10:00:00Z')); 
 test('migration du prototype : rien ne se perd', () => {
   const ops = [{ id: 'a', date: '2026-12-18', cents: 4280, origin: 'raccourci' }, { id: 'b', date: '2026-12-18', cents: 180000, sens: 'in', origin: 'manuel' }];
   const { st, fixed } = M.migrateState(null, ops);
-  assert.equal(st.v, 10);
+  assert.equal(st.v, M.STATE_VERSION);
   assert.equal(ops[0].sens, 'out');
   assert.equal(ops[1].kind, 'revenu');
   assert.equal(fixed.length, 2);
@@ -167,7 +167,7 @@ test('« il te reste » depuis le salaire, livrets reliés à l’onglet Épargn
   assert.equal(M.accountView(s, cc, 65000).gap, 5000);
 });
 
-test('arbre : obligatoire, puis épargne lissée par projet, puis les autres catégories, le reste dans Plaisirs', () => {
+test('arbre : obligatoire, puis épargne lissée par projet, puis les autres catégories, le reste « pas encore attribué »', () => {
   const s = st0(); // salaire 1 800 €
   for (const c of s.cats) c.quota = 0;
   s.cats.find((c) => c.id === 'loyer').quota = 65000;
@@ -179,18 +179,19 @@ test('arbre : obligatoire, puis épargne lissée par projet, puis les autres cat
   let p = M.monthPlan(s, '2026-12');
   assert.equal(p.oblig, 95000);
   assert.equal(p.savings, 10000);
-  assert.equal(p.loisirs, 75000);
+  assert.equal(p.loisirs, 35000);
   assert.equal(p.alloc.restos, 15000);
   assert.equal(p.alloc.shopping, 20000);
-  assert.equal(p.alloc.plaisirs, 40000); // ce qui reste
+  assert.equal(p.free, 40000); // ce qui reste, attribué nulle part
+  assert.equal(p.alloc.plaisirs, 0); // « Plaisirs » : une sous-catégorie comme les autres
   const t = M.moneyTree(s, [], '2026-12');
   assert.equal(t.parts.reduce((x, y) => x + y.cents, 0), 180000);
-  assert.equal(t.parts.find((x) => x.id === 'marge'), undefined);
+  assert.equal(t.parts.find((x) => x.id === 'marge').cents, 40000);
   assert.equal(t.parts.find((x) => x.id === 'epargne').children[0].cents, 10000);
   // pas assez pour tout : rien n'est rogné en douce, le manque est montré pour qu'on choisisse où le prendre
   s.profile.salary = 118000;
   p = M.monthPlan(s, '2026-12');
-  assert.equal(p.alloc.restos, 15000); assert.equal(p.alloc.shopping, 20000); assert.equal(p.alloc.plaisirs, 0);
+  assert.equal(p.alloc.restos, 15000); assert.equal(p.alloc.shopping, 20000); assert.equal(p.free, 0);
   assert.equal(p.deficit, 22000);
   M.applyMoves(s, '2026-12', 'month', 'take', [{ key: 'cat:shopping', cents: 20000 }, { key: 'env:v', cents: 2000 }]);
   assert.equal(M.monthPlan(s, '2026-12').deficit, 0);
@@ -248,7 +249,7 @@ test('migration vers le format 3 : dépenses annuelles ajoutées sans rien perdr
   const old = M.defaultState(new Date('2026-12-01'));
   old.v = 2; delete old.annuals; delete old.flags; delete old.plan.annual; old.profile.salary = 123400;
   const { st } = M.migrateState(old, []);
-  assert.equal(st.v, 10);
+  assert.equal(st.v, M.STATE_VERSION);
   assert.deepEqual(st.annuals, []);
   assert.equal(st.plan.annual, 0);
   assert.equal(st.profile.salary, 123400);
@@ -340,7 +341,7 @@ test('format 6 : le gaz passe en lissé, les factures déjà ajoutées sortent d
   old.annuals = [{ id: 'g', name: 'Gaz', repeat: 'variable', fixed: 0, active: true, cat: 'gaz', bills: [{ from: '2026-08-01', to: '2026-09-30', cents: 10000, billed: '2026-10-10', paid: true }] }];
   const ops = [{ id: 'b', date: '2026-12-02', cents: 9000, sens: 'out', origin: 'recurrent', cat: 'gaz', billOf: 'g' }];
   const { st, fixed } = M.migrateState(old, ops, new Date('2026-12-20'));
-  assert.equal(st.v, 10);
+  assert.equal(st.v, M.STATE_VERSION);
   assert.equal(st.annuals[0].smoothFrom, '2026-12');
   assert.equal(ops[0].kind, 'facture');
   assert.ok(fixed.includes(ops[0]));
@@ -359,7 +360,7 @@ test('format 5 : récurrents reliés aux nouvelles sous-catégories, cagnotte du
   old.annuals = [{ id: 'g', name: 'Gaz et électricité', repeat: 'variable', saved: 12000, active: true, bills: [] }];
   const { st } = M.migrateState(old, [], new Date('2026-12-19'));
   const cat = (id) => st.recurrents.find((r) => r.id === id).cat;
-  assert.equal(st.v, 10);
+  assert.equal(st.v, M.STATE_VERSION);
   assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(cat), ['mobile', 'wifi', 'abonnements', 'loyer', 'factures']);
   assert.equal(st.annuals[0].cat, 'gaz');
   assert.equal(st.annuals[0].autoFrom, '2026-12');
@@ -382,7 +383,7 @@ test('format 4 : trois familles, rien ne se perd', () => {
   const ops = [{ id: '1', date: '2026-11-03', cents: 4500, sens: 'out', cat: 'imprevus' }, { id: '2', date: '2026-11-04', cents: 3000, sens: 'out', cat: 'c-x' }];
   const { st } = M.migrateState(old, ops);
   const fam = (id) => st.cats.find((c) => c.id === id)?.fam;
-  assert.equal(st.v, 10);
+  assert.equal(st.v, M.STATE_VERSION);
   assert.equal(fam('courses'), 'oblig');
   assert.equal(fam('sorties'), 'loisirs');
   assert.equal(fam('cadeaux'), 'loisirs');
@@ -518,7 +519,7 @@ test('répartition par défaut : un budget changé ce mois-ci revient au défaut
   assert.equal(M.quotaOf(s, courses, '2026-12'), def + 5000);
   assert.equal(M.quotaOf(s, courses, '2027-01'), def);
   assert.ok(sum('2026-12') <= s.profile.salary, 'l’arbre ne dépasse pas le salaire');
-  assert.equal(M.monthPlan(s, '2026-12').loisirs, M.monthPlan(s, '2027-01').loisirs - 5000);
+  assert.equal(M.monthPlan(s, '2026-12').free, M.monthPlan(s, '2027-01').free - 5000);
 });
 
 test('catégories ajoutées : une nouvelle catégorie a sa branche dans l’arbre, la redistribution est libre', () => {
@@ -526,6 +527,7 @@ test('catégories ajoutées : une nouvelle catégorie a sa branche dans l’arbr
   s.families.push({ id: 'f-anim', name: 'Animaux', help: '', color: 'mint' });
   s.cats.push({ id: 'c-croq', name: 'Croquettes', fam: 'f-anim', quota: 4000, color: 'mint' });
   M.catById(s, 'shopping').quota = 10000;
+  M.catById(s, 'plaisirs').quota = 5000;
   const t = M.moneyTree(s, [], '2026-12');
   const anim = t.parts.find((p) => p.id === 'f-anim');
   assert.equal(anim.cents, 4000);
@@ -566,8 +568,8 @@ test('changer un budget repart du montant affiché : pas de décalage qui traîn
   M.setLine(s2, ym, 'month', 'cat:sorties', 7000);
   assert.equal(M.quotaOf(s2, Y2, ym), 7000);
   assert.equal(M.quotaOf(s2, Y2, '2027-01'), 5000);
-  // « Plaisirs » n'est plus proposé pour prendre ou remettre
-  assert.ok(!M.moveSources(s, [], ym, { dir: 'give' }).some((r) => r.key === 'cat:plaisirs'));
+  // « Plaisirs » est une sous-catégorie comme les autres
+  assert.ok(M.moveSources(s, [], ym, { dir: 'give' }).some((r) => r.key === 'cat:plaisirs'));
 });
 
 test('projet à montant fixe, « ce mois-ci je mets plus » financé par une rentrée d’argent en plus', () => {
@@ -588,7 +590,7 @@ test('projet à montant fixe, « ce mois-ci je mets plus » financé par une ren
   const after = M.monthPlan(s, ym);
   assert.equal(after.projects.find((p) => p.id === 'e-moto').cents, 25000);
   assert.equal(after.extra, 20000);
-  assert.equal(after.alloc.plaisirs, before.alloc.plaisirs); // rien pris ailleurs
+  assert.equal(after.free, before.free); // rien pris ailleurs
   assert.equal(M.freeIncome(s, ops, ym), 10000);
   assert.equal(M.moneyTree(s, ops, ym).salary, 220000);
   // le mois prochain : retour aux 50 €
@@ -613,11 +615,27 @@ test('préparer un mois à venir : le changement ne touche que ce mois-là', () 
   assert.equal(M.quotaOf(s, C, now), 25000);
   assert.equal(M.quotaOf(s, Sh, now), 7500);
   assert.equal(M.quotaOf(s, C, '2027-02'), 25000);
-  assert.equal(M.monthPlan(s, jan).alloc.plaisirs, M.monthPlan(s, now).alloc.plaisirs);
+  assert.equal(M.monthPlan(s, jan).free, M.monthPlan(s, now).free);
 });
 
 test('arbre : dans chaque catégorie, les sous-catégories vont de la plus grosse à la plus petite', () => {
   const s = st0();
   s.profile.salary = 250000;
   for (const p of M.moneyTree(s, [], '2026-12').parts) for (let i = 1; i < p.children.length; i++) assert.ok(p.children[i - 1].cents >= p.children[i].cents, p.id);
+});
+
+test('format 11 : « Plaisirs » garde ce qu’elle recevait, puis se change et se supprime comme les autres', () => {
+  const s = st0();
+  s.profile.salary = 250000;
+  s.v = 10;
+  const before = M.monthPlan(s, '2026-12').free; // avant : le reste allait dans Plaisirs
+  const { st } = M.migrateState(s, [], new Date('2026-12-21T10:00:00'));
+  assert.equal(st.v, 11);
+  assert.equal(M.catById(st, 'plaisirs').quota, before);
+  assert.equal(M.monthPlan(st, '2026-12').free, 0);
+  // supprimée : pas recréée au prochain chargement
+  st.cats = st.cats.filter((c) => c.id !== 'plaisirs');
+  const again = M.migrateState(st, [], new Date('2026-12-22T10:00:00')).st;
+  assert.ok(!again.cats.some((c) => c.id === 'plaisirs'));
+  assert.equal(M.monthPlan(again, '2026-12').free, before);
 });
