@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -1541,8 +1541,8 @@ S.redistribuer = ({ k }) => {
   const rows = M.moveSources(ST, OPS, ym, { scope: o.scope, dir: o.dir, exclude: o.exclude, withSaved: o.withSaved, today: today() });
   const others = rows.filter((r) => r.key !== 'cat:plaisirs');
   const val = o.val = o.val || {};
-  const famName = (f) => (f === 'epargne' ? 'Épargne : projets' : f === 'saved' ? 'Épargne déjà mise de côté' : (M.famById(ST, f) || { name: f }).name);
-  const colOf = (f) => (f === 'saved' ? 'var(--f-grey)' : partColor(f));
+  const famName = (f) => (f === 'epargne' ? 'Épargne : projets' : f === 'saved' ? 'Épargne déjà mise de côté' : f === 'income' ? 'De l’argent en plus ce mois-ci' : (M.famById(ST, f) || { name: f }).name);
+  const colOf = (f) => (f === 'saved' ? 'var(--f-grey)' : f === 'income' ? 'var(--ok, #2e9e6b)' : partColor(f));
   const groups = [...new Set(others.map((r) => r.fam))];
   const restEl = h('p', { class: 'msg' });
   const barEl = h('div', { class: 'mvbar' });
@@ -1561,7 +1561,8 @@ S.redistribuer = ({ k }) => {
     inputs[r.key] = inp;
     inp.addEventListener('input', () => { const c = parseAmount(inp.value) || 0; val[r.key] = Math.min(c, r.max); upd(); });
     const fill = () => { const rest = o.amount - sumVal() + (val[r.key] || 0); const c = Math.max(0, Math.min(r.max, rest)); val[r.key] = c; inp.value = c ? String(c / 100).replace('.', ',') : ''; upd(); };
-    const sub = take ? (r.type === 'saved' ? `${euro(r.max)} de côté` : `budget ${euro(r.cur)} · il y reste ${euro(r.max)}`) : `budget ${euro(r.cur)}`;
+    const sub = r.type === 'income' ? (r.cur ? `${euro(r.cur)} reçus ce mois-ci, pas encore placés` : 'prime, remboursement, cadeau… : il s’ajoute à ton budget du mois')
+      : take ? (r.type === 'saved' ? `${euro(r.max)} de côté` : `budget ${euro(r.cur)} · il y reste ${euro(r.max)}`) : `budget ${euro(r.cur)}`;
     return h('div', { class: 'mvrow' },
       h('span', { class: 'mvname' }, h('span', null, r.label), h('span', { class: 'sub' }, sub)),
       h('button', { class: 'chip mvall', onclick: fill }, take ? 'Le reste' : 'Le reste'),
@@ -1920,12 +1921,35 @@ async function askEnd(e) {
   const r = await new Promise((resolve) => {
     sheet([h('h2', null, 'Pour quand ?'), h('p', null, 'Le mois où tu veux avoir atteint l’objectif.'), inp,
       h('button', { onclick: () => closeOverlay(inp.value || null) }, 'Valider'),
-      e.end ? h('button', { class: 'secondary', onclick: () => closeOverlay('-') }, 'Pas de date') : null,
       h('button', { class: 'link', onclick: () => closeOverlay(null) }, 'Annuler')]);
     overlayResolve = resolve;
   });
   if (!r) return;
   await changeGoal(e, { end: r === '-' ? undefined : r });
+}
+/** Passer un projet en « montant fixe par mois » : on part du montant actuel, la différence est redistribuée. */
+async function toFixed(e) {
+  const cur = M.potMonthly(ST, e, thisMonth());
+  const c = await askAmount('Combien chaque mois ?', 'Un montant fixe, sans date de fin. Le montant visé reste là comme plafond (facultatif).', cur ? (cur / 100).toLocaleString('fr-FR') : '', { zero: true });
+  if (typeof c !== 'number') return;
+  await changeGoal(e, { end: undefined, monthly: c || 0 });
+}
+/** Passer un projet en « objectif + date » : l'app recalcule le montant par mois. */
+async function toGoal(e) {
+  let target = e.target;
+  if (!target) {
+    target = await askAmount('Montant visé', 'Combien veux-tu avoir mis de côté au total ?', '');
+    if (!target) return;
+  }
+  const inp = h('input', { type: 'month', min: thisMonth(), value: M.addMonths(thisMonth(), 11) });
+  const r = await new Promise((resolve) => {
+    sheet([h('h2', null, 'Pour quand ?'), h('p', null, 'Le mois où tu veux avoir atteint l’objectif.'), inp,
+      h('button', { onclick: () => closeOverlay(inp.value || null) }, 'Valider'),
+      h('button', { class: 'link', onclick: () => closeOverlay(null) }, 'Annuler')]);
+    overlayResolve = resolve;
+  });
+  if (!r) return;
+  await changeGoal(e, { target, end: r, monthly: 0 });
 }
 S.env = ({ id }) => {
   const e = M.env(ST, id);
@@ -1933,6 +1957,9 @@ S.env = ({ id }) => {
   const ym = thisMonth();
   const target = e.kind === 'coussin' ? (e.target || M.cushionTarget(ST)) : e.target || 0;
   const monthly = M.potMonthly(ST, e, ym);
+  const mo = ST.months[ym] || {};
+  const thisPart = (M.monthPlan(ST, ym).projects.find((p) => p.id === e.id) || { cents: 0 }).cents;
+  const goalMode = !!(e.target && e.end);
   const adv = M.envelopeAdvice(e, ym);
   const move = async (sign) => {
     const c = await askAmount(sign > 0 ? 'Combien as-tu ajouté ?' : 'Combien as-tu retiré ?', null);
@@ -1948,23 +1975,28 @@ S.env = ({ id }) => {
       h('p', { class: 'big' }, euro(e.saved || 0)),
       target ? h('p', { class: 'muted' }, `sur ${euro(target)}`) : null),
     h('section', { class: 'card' },
-      h('h3', null, 'Objectif'),
+      h('h3', null, 'Comment je mets de côté'),
+      e.kind === 'coussin' ? null : h('div', { class: 'seg', role: 'group', 'aria-label': 'Façon de mettre de côté' },
+        h('button', { class: goalMode ? 'on' : '', 'aria-pressed': String(goalMode), onclick: () => !goalMode && toGoal(e) }, 'Objectif + date'),
+        h('button', { class: !goalMode ? 'on' : '', 'aria-pressed': String(!goalMode), onclick: () => goalMode && toFixed(e) }, 'Montant par mois')),
       h('ul', { class: 'list' },
-        item('Montant visé', e.kind === 'coussin' && !e.target ? `proposé : 3 mois d’obligatoire` : null, target ? euro(target) : 'à fixer', async () => {
+        goalMode || e.kind === 'coussin' ? item('Montant visé', e.kind === 'coussin' && !e.target ? `proposé : 3 mois d’obligatoire` : goalMode ? null : 'facultatif : l’app s’arrête quand il est atteint', target ? euro(target) : goalMode ? 'à fixer' : '—', async () => {
           const c = await askAmount('Montant visé', e.kind === 'coussin' ? `Proposé : ${euro(M.cushionTarget(ST))} (3 mois d’obligatoire).` : null, target ? (target / 100).toLocaleString('fr-FR') : '');
           if (c) await changeGoal(e, { target: c });
-        }),
-        item('Pour quand ?', e.end ? null : 'sans date, rien n’est mis de côté automatiquement', e.end ? cap(M.monthName(e.end, true)) : 'à fixer', () => askEnd(e)),
-        !e.end ? item('Ou un montant fixe par mois', null, e.monthly ? euro(e.monthly) : '—', async () => {
+        }) : null,
+        goalMode ? item('Pour quand ?', null, cap(M.monthName(e.end, true)), () => askEnd(e)) : null,
+        !goalMode ? item('Chaque mois', 'sans date de fin', e.monthly ? euro(e.monthly) : '—', async () => {
           const c = await askAmount('Combien chaque mois ?', 'Mets 0 pour ne rien y ajouter chaque mois.', e.monthly ? (e.monthly / 100).toLocaleString('fr-FR') : '', { zero: true });
           if (typeof c === 'number') await changeGoal(e, { monthly: c || 0 });
-        }) : null),
-      monthly && !(ST.months[ym] || {}).saved ? h('ul', { class: 'list' }, item('Ce mois-ci seulement', 'mettre plus ou moins ce mois-ci, sans changer l’objectif', euro((M.monthPlan(ST, ym).projects.find((p) => p.id === e.id) || { cents: 0 }).cents), async () => {
-        const cur = (M.monthPlan(ST, ym).projects.find((p) => p.id === e.id) || { cents: 0 }).cents;
-        const v = await askAmount(`${e.name} : ce mois-ci`, 'Combien mettre de côté ce mois-ci ? Tu choisis ensuite d’où prendre (ou où remettre) la différence.', (cur / 100).toLocaleString('fr-FR'), { zero: true });
-        if (typeof v === 'number') changeLine('env:' + e.id, e.name, 'month', cur, v, { fromShown: true });
-      })) : null,
-      h('p', { class: 'msg ' + (monthly ? 'ok' : '') }, e.end && target ? (monthly ? `${euro(monthly)} par mois pendant ${plural(M.monthsBetween(ym, e.end) + 1, 'mois', 'mois')} : c’est ce qui apparaît dans l’arbre, branche Épargne.` : 'Objectif atteint 🎉') : monthly ? `${euro(monthly)} par mois, dans l’arbre.` : 'Fixe un montant et une date : l’app calcule combien mettre de côté chaque mois.')),
+        }) : null,
+        e.kind === 'coussin' && !e.end ? item('Ou une date', 'pour calculer le montant par mois', 'à fixer', () => askEnd(e)) : null),
+      h('p', { class: 'msg ' + (monthly ? 'ok' : '') }, goalMode && target ? (monthly ? `${euro(monthly)} par mois pendant ${plural(M.monthsBetween(ym, e.end) + 1, 'mois', 'mois')} : c’est ce qui apparaît dans l’arbre, branche Épargne.` : 'Objectif atteint 🎉') : monthly ? `${euro(monthly)} par mois, dans l’arbre.` : 'Choisis un montant par mois, ou un objectif et une date.')),
+    !mo.saved ? h('section', { class: 'card' },
+      h('h3', null, 'Ce mois-ci'),
+      h('ul', { class: 'list' }, item('Mettre plus (ou moins) ce mois-ci', thisPart !== monthly ? `au lieu de ${euro(monthly)} prévus` : 'sans changer le montant habituel', euro(thisPart), async () => {
+        const v = await askAmount(`${e.name} : ce mois-ci`, 'Combien mettre de côté ce mois-ci ? Si c’est plus, tu choisis d’où prendre la différence (une rentrée d’argent en plus, une catégorie…). Le mois prochain, ça revient au montant habituel.', (thisPart / 100).toLocaleString('fr-FR'), { zero: true });
+        if (typeof v === 'number') changeLine('env:' + e.id, e.name, 'month', thisPart, v, { fromShown: true });
+      }))) : null,
     accountLine('env:' + e.id, e.name),
     h('div', { class: 'row' }, h('button', { class: 'secondary', onclick: () => move(1) }, 'J’ai ajouté'), h('button', { class: 'secondary', onclick: () => move(-1) }, 'J’ai retiré')),
     h('section', { class: 'card' }, h('h3', null, adv.where), h('p', null, rich(adv.text))),
@@ -2132,32 +2164,48 @@ S.livretNew = ({ with: preKey } = {}) => {
   ];
 };
 S.potNew = () => S.projetNew();
-S.projetNew = () => {
+S.projetNew = ({ mode = 'goal' } = {}) => {
+  const fixed = mode === 'fixed';
   const name = h('input', { id: 'pn', placeholder: 'Voyage, permis, voiture, imprévus…', maxlength: '30', autocomplete: 'off' });
   const date = h('input', { id: 'pd', type: 'month', min: thisMonth(), value: M.addMonths(thisMonth(), 11) });
   const hint = h('p', { class: 'msg ok' });
   const upd = () => {
+    if (fixed) { const m = readAmount('pm'); hint.textContent = m ? `${euro(m)} mis de côté chaque mois, sans date de fin. Tu peux le changer quand tu veux.` : 'Indique combien mettre de côté chaque mois.'; return; }
     const c = readAmount('pt'), d = date.value;
     hint.textContent = c && d ? `Soit ${euro(M.potMonthly(ST, { target: c, end: d, saved: 0 }, thisMonth()))} par mois pendant ${plural(M.monthsBetween(thisMonth(), d) + 1, 'mois', 'mois')}. C’est ce montant qui apparaîtra dans l’arbre, branche Épargne.` : 'Indique le montant et la date : l’app calcule le montant par mois.';
   };
   const tgt = amountInput('pt', 0);
-  for (const el of [tgt, date]) { el.addEventListener('input', upd); el.addEventListener('change', upd); }
+  const per = amountInput('pm', 0);
+  for (const el of [tgt, date, per]) { el.addEventListener('input', upd); el.addEventListener('change', upd); }
   setTimeout(upd, 0);
+  const keepName = () => { const v = name.value; replace('projetNew', { mode: fixed ? 'goal' : 'fixed' }); setTimeout(() => { const n = document.getElementById('pn'); if (n) n.value = v; }, 0); };
   return [
     backBar(prevLabel()),
-    ...title('Nouveau projet d’épargne', 'Un but, un montant, une date. L’app calcule combien mettre de côté chaque mois.'),
+    ...title('Nouveau projet d’épargne', fixed ? 'Un montant fixe chaque mois, sans date butoir.' : 'Un montant à atteindre et une date : l’app calcule combien mettre de côté chaque mois.'),
     h('label', null, 'Pour quoi ?', name),
-    h('label', null, 'Montant visé (€)', tgt),
-    h('label', null, 'Pour quand ?', date),
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Façon de mettre de côté' },
+      h('button', { class: !fixed ? 'on' : '', 'aria-pressed': String(!fixed), onclick: () => fixed && keepName() }, 'Objectif + date'),
+      h('button', { class: fixed ? 'on' : '', 'aria-pressed': String(fixed), onclick: () => !fixed && keepName() }, 'Montant par mois')),
+    fixed ? h('label', null, 'Combien chaque mois ? (€)', per) : null,
+    fixed ? null : h('label', null, 'Montant visé (€)', tgt),
+    fixed ? null : h('label', null, 'Pour quand ?', date),
     hint,
     h('button', { onclick: async () => {
-      const c = readAmount('pt');
-      if (!name.value.trim() || !c || !date.value) return toast('Indique un nom, un montant et une date.');
-      const e = { id: 'e-' + uid().slice(0, 8), kind: 'pot', name: cap(name.value.trim()), target: c, end: date.value, saved: 0 };
+      const nm = name.value.trim();
+      const e = { id: 'e-' + uid().slice(0, 8), kind: 'pot', name: cap(nm), saved: 0 };
+      if (fixed) {
+        const m = readAmount('pm');
+        if (!nm || !m) return toast('Indique un nom et un montant par mois.');
+        e.monthly = m;
+      } else {
+        const c = readAmount('pt');
+        if (!nm || !c || !date.value) return toast('Indique un nom, un montant et une date.');
+        Object.assign(e, { target: c, end: date.value });
+      }
       ST.envelopes.push(e);
       await saveState(); back();
       const m = M.potMonthly(ST, e, thisMonth());
-      if (m > 0) redistribute({ dir: 'take', scope: 'default', amount: m, exclude: ['env:' + e.id], title: `${e.name} : ${euro(m)} par mois`, text: `D’où prendre ces ${euro(m)} chaque mois jusqu’en ${M.monthName(e.end, true)} ? Répartis-les en une ou plusieurs parts.`, apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'take', picks), done: 'Projet ajouté : il apparaît dans l’arbre.' });
+      if (m > 0) redistribute({ dir: 'take', scope: 'default', amount: m, exclude: ['env:' + e.id], title: `${e.name} : ${euro(m)} par mois`, text: `D’où prendre ces ${euro(m)} chaque mois${e.end ? ` jusqu’en ${M.monthName(e.end, true)}` : ''} ? Répartis-les en une ou plusieurs parts.`, apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'take', picks), done: 'Projet ajouté : il apparaît dans l’arbre.' });
       else toast('Projet ajouté.');
     } }, 'Créer'),
   ];
@@ -2645,7 +2693,7 @@ function sankey(tree, { compact = false, onNode } = {}) {
     if (floor - 8 > H) H = floor - 8;
     // salaire → parts
     svg += `<rect x="${x0}" y="0" width="${w0}" height="${H}" rx="7" fill="${partColor('salaire')}"/>`;
-    svg += `<g data-node="salaire"><rect x="${x0}" y="0" width="${w0}" height="${H}" fill="transparent"/><text transform="translate(${x0 + w0 / 2 + 4.5} ${H / 2}) rotate(-90)" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">Salaire · ${esc(euro(tree.salary))}</text></g>`;
+    svg += `<g data-node="salaire"><rect x="${x0}" y="0" width="${w0}" height="${H}" fill="transparent"/><text transform="translate(${x0 + w0 / 2 + 4.5} ${H / 2}) rotate(-90)" text-anchor="middle" font-size="12.5" font-weight="700" fill="#fff">${tree.extra ? 'Salaire + rentrée' : 'Salaire'} · ${esc(euro(tree.salary))}</text></g>`;
     let ys = 0;
     for (const p of parts) {
       const sh = (p.cents / total) * H;
@@ -2676,7 +2724,7 @@ function sankey(tree, { compact = false, onNode } = {}) {
       const part = parts.find((p) => p.id === id);
       if (part) return onNode(part, part);
       const owner = parts.find((p) => p.id === g.getAttribute('data-part'));
-      if (id === 'salaire') return onNode({ id: 'salaire', label: 'Salaire', cents: tree.salary }, null);
+      if (id === 'salaire') return onNode({ id: 'salaire', label: tree.extra ? `Salaire ${euro(tree.base)} + rentrée en plus ${euro(tree.extra)}` : 'Salaire', cents: tree.salary }, null);
       return onNode(owner && owner.children.find((c) => c.id === id), owner);
     });
   }
