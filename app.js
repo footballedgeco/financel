@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.3.2';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -1567,12 +1567,16 @@ S.redistribuer = ({ k }) => {
   const row = (r) => {
     const inp = h('input', { class: 'mvin', inputmode: 'decimal', placeholder: '0', value: val[r.key] ? String(val[r.key] / 100).replace('.', ',') : '', 'aria-label': `Montant pour ${r.label}` });
     inputs[r.key] = inp;
-    inp.addEventListener('input', () => { const c = parseAmount(inp.value) || 0; val[r.key] = Math.min(c, r.max); upd(); });
-    const fill = () => { const rest = o.amount - sumVal() + (val[r.key] || 0); const c = Math.max(0, Math.min(r.max, rest)); val[r.key] = c; inp.value = c ? String(c / 100).replace('.', ',') : ''; upd(); };
+    const warn = h('span', { class: 'sub mvwarn', style: 'color:var(--bad)' });
+    const chk = () => { warn.textContent = take && r.left !== undefined && (val[r.key] || 0) > r.left ? `${r.label} sera dépassé de ${euro(val[r.key] - r.left)}` : ''; };
+    inp.addEventListener('input', () => { const c = parseAmount(inp.value) || 0; val[r.key] = Math.min(c, r.max); if (c > r.max) toast(`Pas plus de ${euro(r.max)} pour ${r.label}.`); chk(); upd(); });
+    const fill = () => { const rest = o.amount - sumVal() + (val[r.key] || 0); const cap = take && r.left ? r.left : r.max; const c = Math.max(0, Math.min(cap, rest)); val[r.key] = c; inp.value = c ? String(c / 100).replace('.', ',') : ''; chk(); upd(); };
+    if (take && !(r.max > 0)) inp.disabled = true;
+    setTimeout(chk, 0);
     const sub = r.type === 'income' ? (r.cur ? `${euro(r.cur)} reçus ce mois-ci, pas encore placés` : 'prime, remboursement, cadeau… : il s’ajoute à ton budget du mois')
-      : take ? (r.type === 'saved' ? `${euro(r.max)} de côté` : `budget ${euro(r.cur)} · il y reste ${euro(r.max)}`) : `budget ${euro(r.cur)}`;
+      : take ? (r.type === 'saved' ? `${euro(r.max)} de côté` : r.type === 'cat' ? (r.cur ? `budget ${euro(r.cur)} · il y reste ${euro(r.left)}` : 'budget 0 € : rien à prendre') : `budget ${euro(r.cur)} · il y reste ${euro(r.max)}`) : `budget ${euro(r.cur)}`;
     return h('div', { class: 'mvrow' },
-      h('span', { class: 'mvname' }, h('span', null, r.label), h('span', { class: 'sub' }, sub)),
+      h('span', { class: 'mvname' }, h('span', null, r.label), h('span', { class: 'sub' }, sub), warn),
       h('button', { class: 'chip mvall', onclick: fill }, take ? 'Le reste' : 'Le reste'),
       h('span', { class: 'mvbox' }, inp, h('span', { class: 'eur' }, '€')));
   };

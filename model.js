@@ -335,10 +335,11 @@ export function moveSources(st, ops, ym, { scope = 'month', dir = 'take', exclud
   for (const c of cats) {
     const cur = scope === 'month' ? quotaOf(st, c, ym) - smoothQuota(st, c.id, ym) : c.quota || 0;
     const spent = sum ? (sum.cats.find((x) => x.id === c.id) || {}).spent || 0 : 0;
-    // un paiement fixe (loyer, box…) réserve son montant : on ne le propose pas comme source
-    const max = dir === 'give' ? Infinity : Math.max(0, cur - Math.max(spent, recMonthly(st, c.id)));
-    if (dir === 'take' && max <= 0) continue;
-    out.push({ key: 'cat:' + c.id, type: 'cat', id: c.id, label: c.name, fam: c.fam, cur, max });
+    // toutes les sous-catégories sont proposées ; « left » : ce qui n'est pas encore dépensé ni réservé
+    // par un paiement fixe (loyer, box…). Prendre plus que « left » est permis, mais la ligne sera dépassée.
+    const left = Math.max(0, cur - Math.max(spent, recMonthly(st, c.id)));
+    const max = dir === 'give' ? Infinity : cur;
+    out.push({ key: 'cat:' + c.id, type: 'cat', id: c.id, label: c.name, fam: c.fam, cur, max, left });
   }
   for (const e of st.envelopes) {
     if (exclude.includes('env:' + e.id)) continue;
