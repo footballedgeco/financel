@@ -596,3 +596,22 @@ test('projet à montant fixe, « ce mois-ci je mets plus » financé par une ren
   // pas de source « rentrée » quand on fixe un montant par défaut
   assert.ok(!M.moveSources(s, ops, ym, { scope: 'default', dir: 'take' }).some((r) => r.type === 'income'));
 });
+
+test('préparer un mois à venir : le changement ne touche que ce mois-là', () => {
+  const s = st0();
+  s.profile.salary = 200000;
+  const C = M.catById(s, 'courses'), Sh = M.catById(s, 'shopping');
+  C.quota = 25000; Sh.quota = 7500;
+  const now = '2026-12', jan = '2027-01';
+  // janvier : Courses 250 → 300, 50 € pris sur Shopping, pour janvier seulement
+  const src = M.moveSources(s, [], jan, { scope: 'month', dir: 'take', exclude: ['cat:courses'] });
+  assert.equal(src.find((r) => r.key === 'cat:shopping').max, 7500);
+  M.applyMoves(s, jan, 'month', 'take', [{ key: 'cat:shopping', cents: 5000 }]);
+  M.setLine(s, jan, 'month', 'cat:courses', 30000);
+  assert.equal(M.quotaOf(s, C, jan), 30000);
+  assert.equal(M.quotaOf(s, Sh, jan), 2500);
+  assert.equal(M.quotaOf(s, C, now), 25000);
+  assert.equal(M.quotaOf(s, Sh, now), 7500);
+  assert.equal(M.quotaOf(s, C, '2027-02'), 25000);
+  assert.equal(M.monthPlan(s, jan).alloc.plaisirs, M.monthPlan(s, now).alloc.plaisirs);
+});

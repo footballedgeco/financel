@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -1284,25 +1284,31 @@ S.recEdit = ({ id, cat: catPreset }) => {
 // =====================================================================
 let budgetYm = null;
 S.budget = () => {
-  const ym = budgetYm && budgetYm < thisMonth() ? budgetYm : thisMonth();
+  const maxYm = M.addMonths(thisMonth(), 12);
+  const ym = budgetYm && budgetYm <= maxYm ? budgetYm : thisMonth();
   const sum = summary(ym);
   const isNow = ym === thisMonth();
+  const future = ym > thisMonth();
   const setYm = (n) => { budgetYm = M.addMonths(ym, n); render(true); };
   const fix = isNow ? M.overspendFix(sum) : null;
   const statusTxt = (c) => c.quota === 0 && c.spent > 0 ? `Pas de budget prévu · ${euro(c.spent)}` : c.light === 'ok' ? `Il reste ${euro(c.left)}` : c.light === 'warn' ? `Attention : ${c.pct}\u00a0%` : `Dépassé de ${euro(-c.left)}`;
   return [
     h('header', { class: 'top' },
-      h('div', null, h('p', { class: 'date' }, cap(M.monthName(ym, ym.slice(0, 4) !== today().slice(0, 4)))), h('h1', null, 'Budget du mois')),
+      h('div', null, h('p', { class: 'date' }, cap(M.monthName(ym, ym.slice(0, 4) !== today().slice(0, 4)))), h('h1', null, future ? 'Budget prévu' : 'Budget du mois')),
       h('div', { class: 'row', style: 'flex:0 0 auto' },
         h('button', { class: 'icon', 'aria-label': 'Mois précédent', onclick: () => setYm(-1) }, '‹'),
-        h('button', { class: 'icon', 'aria-label': 'Mois suivant', disabled: isNow, onclick: () => setYm(1) }, '›'))),
-    h('p', { class: 'lead' }, 'Chaque catégorie, avec ses sous-catégories. Touche une ligne pour la détailler ou changer son budget.'),
+        h('button', { class: 'icon', 'aria-label': 'Mois suivant', disabled: ym >= maxYm, onclick: () => setYm(1) }, '›'))),
+    future ? h('section', { class: 'todo' },
+      h('p', { class: 't' }, `${cap(M.monthName(ym))} n’est pas encore arrivé : prépare son budget à l’avance.`),
+      h('p', null, 'Touche une sous-catégorie pour changer son montant pour ce mois-là seulement (ou pour tous les mois). Tu choisis d’où prendre la différence, comme d’habitude.'),
+      h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => { budgetYm = null; render(true); } }, 'Revenir à ce mois-ci'))) : null,
+    h('p', { class: 'lead' }, future ? 'Ce qui est prévu pour ce mois-là, avec les montants par défaut, les dépenses annuelles et tes changements.' : 'Chaque catégorie, avec ses sous-catégories. Touche une ligne pour la détailler ou changer son budget.'),
     h('button', { class: 'card treelink', onclick: () => go('arbre') }, h('span', { class: 'ti' }, icon('tree', 22)), h('span', null, h('strong', null, 'L’arbre de ton argent'), h('span', { class: 'sub' }, 'Où va chaque euro de ton salaire')), icon('chev', 18)),
     sum.annualPaid ? h('p', { class: 'small' }, `Dépenses annuelles payées ce mois-ci : ${euro(sum.annualPaid)}, dont ${euro(sum.annualOverflow)} hors cagnotte.`) : null,
     sum.freeQuota === 0 ? h('section', { class: 'card' }, h('p', null, 'Aucun montant prévu pour l’instant.'), h('button', { onclick: () => go('repartition') }, 'Régler ma répartition par défaut')) : null,
     sum.fams.map((f) => famCard(f.id, f.list, f.tot, ym, isNow, statusTxt)),
     h('button', { class: 'secondary', onclick: () => go('famEdit', {}) }, '+ Nouvelle catégorie'),
-    sum.pending ? h('button', { class: 'secondary', onclick: () => go('classer') }, `À classer : ${euro(sum.pending, true)}`) : null,
+    !future && sum.pending ? h('button', { class: 'secondary', onclick: () => go('classer') }, `À classer : ${euro(sum.pending, true)}`) : null,
     isNow ? M.raisedBack(ST, OPS, ym, today()).map((x) => h('section', { class: 'todo' },
       h('p', { class: 't' }, `${x.name} : ${euro(x.cents)} ajoutés pour un dépassement ne servent plus. Revenir à ${euro(x.back)} ?`),
       h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => openGiveBack(x) }, 'Revenir et répartir')))) : null,
@@ -1313,14 +1319,14 @@ S.budget = () => {
       h('button', { class: 'plain', onclick: () => { nav.tab = 'epargne'; nav.stack = []; render(); } },
         h('div', { class: 'between' }, h('span', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor('epargne')}` }), C.EPARGNE.name), icon('chev', 18)),
         h('span', { class: 'small' }, ST.envelopes.map((e) => e.name).join(' · '))),
-      h('div', { class: 'between' }, h('span', null, 'Ce mois-ci, pour tes projets'), h('span', { class: 'amt' }, euro(M.monthPlan(ST, ym).savings))),
+      h('div', { class: 'between' }, h('span', null, isNow ? 'Ce mois-ci, pour tes projets' : future ? `En ${M.monthName(ym)}, pour tes projets` : 'Ce mois-là, pour tes projets'), h('span', { class: 'amt' }, euro(M.monthPlan(ST, ym).savings))),
       h('span', { class: 'small' }, 'Chaque projet : (objectif − déjà de côté) ÷ mois restants. Change un objectif ou une date dans l’onglet Épargne.'),
       sum.savingsUsed ? h('span', { class: 'small' }, `Payé avec ton épargne ce mois-ci : ${euro(sum.savingsUsed)} (hors budget)`) : null),
-    h('section', { class: 'card' }, h('div', { class: 'between' }, h('h3', null, 'Entrées d’argent du mois'), h('span', { class: 'amt in' }, euro(sum.income))),
+    future ? null : h('section', { class: 'card' }, h('div', { class: 'between' }, h('h3', null, 'Entrées d’argent du mois'), h('span', { class: 'amt in' }, euro(sum.income))),
       h('button', { class: 'link', onclick: () => go('ajout', { sens: 'in' }) }, '+ Ajouter une entrée d’argent')),
     h('div', { class: 'links' },
       h('button', { class: 'link', onclick: () => go('repartition') }, 'Ma répartition par défaut'),
-      h('button', { class: 'link', onclick: () => go('historique', { ym }) }, 'Tous les paiements du mois'),
+      future ? null : h('button', { class: 'link', onclick: () => go('historique', { ym }) }, 'Tous les paiements du mois'),
       h('button', { class: 'link', onclick: () => go('cats') }, 'Mes catégories')),
   ];
 };
@@ -1360,7 +1366,7 @@ function famCard(fam, list, tot, ym, isNow, statusTxt) {
         : c.spent <= c.quota ? recTxt(c) : null;
       const txt0 = rt ? rt.t : paid && c.spent === c.quota ? 'Payé ✓' : isNow && c.spent < c.quota && fixed > c.spent ? 'Paiement fixe pas encore passé' : statusTxt(c);
       const ann = annIn[c.id];
-      const txt = ann ? (!c.quota && !c.spent ? `${euro(ann.cents)} mis de côté ce mois-ci pour ${ann.names}` : `${txt0} · + ${euro(ann.cents)} mis de côté pour ${ann.names}`) : txt0;
+      const txt = ann ? (!c.quota && !c.spent ? `${euro(ann.cents)} mis de côté ${isNow ? 'ce mois-ci' : 'ce mois-là'} pour ${ann.names}` : `${txt0} · + ${euro(ann.cents)} mis de côté pour ${ann.names}`) : txt0;
       return h('button', { class: 'budrow', onclick: () => go('cat', { id: c.id, ym }) },
         h('div', { class: 'between' }, h('span', null, c.name), h('span', { class: 'amt' }, `${euro(c.spent)} / ${euro(c.quota)}`)),
         bar(c.spent, c.quota, lt === 'ok' ? '' : lt),
@@ -1405,16 +1411,18 @@ S.cat = ({ id, ym = thisMonth() }) => {
     h('section', { class: 'card' },
       h('div', { class: 'between' }, h('span', { class: 'muted' }, cap(M.monthName(ym))), h('span', { class: 'amt' }, `${euro(s.spent)} / ${euro(s.quota)}`)),
       bar(s.spent, s.quota, s.light === 'ok' ? '' : s.light),
-      c.id === 'plaisirs' ? h('p', { class: 'small' }, 'Son budget, c’est ce qui reste du salaire une fois tout le reste prévu. Pour le changer, change les autres lignes de ta répartition.') : h('button', { class: 'secondary', onclick: async () => {
-        const scope = await ask('Changer le budget', 'Pour ce mois-ci seulement, ou pour tous les mois (ta répartition par défaut) ?', [{ value: 'month', label: 'Ce mois-ci seulement', kind: 'secondary' }, { value: 'default', label: 'Tous les mois (par défaut)' }]);
+      c.id === 'plaisirs' ? h('p', { class: 'small' }, 'Son budget, c’est ce qui reste du salaire une fois tout le reste prévu. Pour le changer, change les autres lignes de ta répartition.') : ym < thisMonth() ? h('p', { class: 'small' }, 'Ce mois est passé : son budget ne se change plus.') : h('button', { class: 'secondary', onclick: async () => {
+        const now = ym === thisMonth();
+        const mn = M.monthName(ym);
+        const scope = await ask('Changer le budget', now ? 'Pour ce mois-ci seulement, ou pour tous les mois (ta répartition par défaut) ?' : `Pour ${mn} seulement, ou pour tous les mois (ta répartition par défaut, dès maintenant) ?`, [{ value: 'month', label: now ? 'Ce mois-ci seulement' : `${cap(mn)} seulement`, kind: 'secondary' }, { value: 'default', label: 'Tous les mois (par défaut)' }]);
         if (!scope) return;
         const cur = s.quota - M.smoothQuota(ST, c.id, ym);
-        const v = await askAmount(scope === 'month' ? 'Budget de ce mois' : 'Budget par défaut', scope === 'month' ? `Le mois prochain, il revient à ${euro(c.quota || 0)}. Ensuite tu choisis où prendre ou remettre la différence.` : 'Il s’appliquera à tous les mois. Ensuite tu choisis où prendre ou remettre la différence.', (cur / 100 || '').toLocaleString('fr-FR'), { zero: true });
+        const v = await askAmount(scope === 'month' ? (now ? 'Budget de ce mois' : `Budget de ${mn}`) : 'Budget par défaut', scope === 'month' ? `${now ? 'Le mois prochain' : 'Le mois d’après'}, il revient à ${euro(c.quota || 0)}. Ensuite tu choisis où prendre ou remettre la différence.` : 'Il s’appliquera à tous les mois. Ensuite tu choisis où prendre ou remettre la différence.', (cur / 100 || '').toLocaleString('fr-FR'), { zero: true });
         if (typeof v !== 'number') return;
-        changeLine('cat:' + c.id, c.name, scope, cur, v, { fromShown: true });
+        changeLine('cat:' + c.id, c.name, scope, cur, v, { fromShown: true, ym });
       } }, 'Changer le budget')),
     list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map((o) => item(longDate(o.date), o.note || null, euro(o.cents, true), () => go('op', { id: o.id })))))
-      : h('p', { class: 'muted' }, 'Aucune dépense ce mois-ci.'),
+      : h('p', { class: 'muted' }, ym > thisMonth() ? 'Ce mois n’est pas encore arrivé.' : 'Aucune dépense ce mois-ci.'),
     c.fam === 'oblig' || ST.recurrents.some((r) => r.cat === id) ? recCard(id) : null,
     h('button', { class: 'link', onclick: () => go('catEdit', { id }) }, 'Renommer ou supprimer la catégorie'),
   ];
@@ -1536,7 +1544,7 @@ function redistribute(opts) {
 S.redistribuer = ({ k }) => {
   const o = MOVES[k];
   if (!o) return [backBar(prevLabel()), h('p', null, 'Rien à répartir.')];
-  const ym = thisMonth();
+  const ym = o.ym || thisMonth();
   const take = o.dir === 'take';
   const rows = M.moveSources(ST, OPS, ym, { scope: o.scope, dir: o.dir, exclude: o.exclude, withSaved: o.withSaved, today: today() });
   const others = rows.filter((r) => r.key !== 'cat:plaisirs');
@@ -1573,7 +1581,7 @@ S.redistribuer = ({ k }) => {
     backBar(prevLabel()),
     ...title(o.title, o.text || (take ? 'D’où prendre cet argent ? Répartis-le en une ou plusieurs parts.' : 'Où mettre cet argent ? Répartis-le en une ou plusieurs parts.')),
     h('section', { class: 'card mvhead' },
-      h('div', { class: 'between' }, h('span', { class: 'muted' }, take ? (o.scope === 'month' ? 'À prendre ce mois-ci' : 'À prendre chaque mois') : (o.scope === 'month' ? 'À remettre ce mois-ci' : 'À remettre chaque mois')), h('span', { class: 'big' }, euro(o.amount))),
+      h('div', { class: 'between' }, h('span', { class: 'muted' }, take ? (o.scope === 'month' ? `À prendre ${ym === thisMonth() ? 'ce mois-ci' : 'en ' + M.monthName(ym)}` : 'À prendre chaque mois') : (o.scope === 'month' ? `À remettre ${ym === thisMonth() ? 'ce mois-ci' : 'en ' + M.monthName(ym)}` : 'À remettre chaque mois')), h('span', { class: 'big' }, euro(o.amount))),
       barEl, restEl),
     groups.map((f) => h('section', { class: 'card' },
       h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${colOf(f)}` }), famName(f)),
@@ -1599,15 +1607,16 @@ S.redistribuer = ({ k }) => {
  * Changer le budget d'une ligne (sous-catégorie 'cat:id' ou projet 'env:id'), pour ce mois-ci ou par défaut :
  * la différence est prise ailleurs (ou remise ailleurs), là où on le dit.
  */
-function changeLine(key, label, scope, cur, next, { fromShown = false } = {}) {
+function changeLine(key, label, scope, cur, next, { fromShown = false, ym = thisMonth() } = {}) {
   const d = next - cur;
   if (!d) return;
+  const when = ym === thisMonth() ? 'ce mois-ci' : 'en ' + M.monthName(ym);
   redistribute({
-    dir: d > 0 ? 'take' : 'give', scope, amount: Math.abs(d), exclude: [key],
+    dir: d > 0 ? 'take' : 'give', scope, ym, amount: Math.abs(d), exclude: [key],
     title: d > 0 ? `${label} : ${euro(d)} de plus` : `${label} : ${euro(-d)} de moins`,
-    text: (d > 0 ? 'D’où prendre cet argent' : 'Où remettre cet argent') + (scope === 'month' ? ', pour ce mois-ci seulement ?' : ', chaque mois ?') + ' Tu peux le répartir en plusieurs parts.',
-    apply: (picks) => { M.applyMoves(ST, thisMonth(), scope, d > 0 ? 'take' : 'give', picks); if (fromShown) M.setLine(ST, thisMonth(), scope, key, next); else M.shiftLine(ST, thisMonth(), scope, key, d); },
-    done: `${label} : ${euro(next)}${scope === 'month' ? ' ce mois-ci' : ' par mois'}.`,
+    text: (d > 0 ? 'D’où prendre cet argent' : 'Où remettre cet argent') + (scope === 'month' ? `, ${when} seulement ?` : ', chaque mois ?') + ' Tu peux le répartir en plusieurs parts.',
+    apply: (picks) => { M.applyMoves(ST, ym, scope, d > 0 ? 'take' : 'give', picks); if (fromShown) M.setLine(ST, ym, scope, key, next); else M.shiftLine(ST, ym, scope, key, d); },
+    done: `${label} : ${euro(next)}${scope === 'month' ? ' ' + when : ' par mois'}.`,
   });
 }
 /** Une sous-catégorie dépassée : d'où prendre la différence (ce mois-ci). */
