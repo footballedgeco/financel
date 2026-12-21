@@ -7,7 +7,7 @@
 // L'épargne, ce sont les enveloppes (coussin, imprévus, voyage…) : une catégorie à part.
 export const DEFAULT_FAMILIES = [
   { id: 'oblig', name: 'Obligatoire', help: 'Ce qu’il faut payer quoi qu’il arrive : loyer, énergie, téléphone, courses, transport.', color: 'lilac' },
-  { id: 'loisirs', name: 'Loisirs', help: 'Ce que tu choisis de dépenser : shopping, restos, sorties, cadeaux. « Plaisirs » reçoit ce qui reste du salaire.', color: 'rose' },
+  { id: 'loisirs', name: 'Loisirs', help: 'Ce que tu choisis de dépenser : shopping, restos, sorties, cadeaux, plaisirs.', color: 'rose' },
 ];
 // couleurs proposées pour une nouvelle catégorie (variables --f-…)
 export const FAM_COLORS = ['peach', 'mint', 'sand', 'grey', 'accent'];
@@ -30,7 +30,7 @@ export const DEFAULT_CATS = [
   { id: 'sorties', name: 'Sorties', fam: 'loisirs', w: 10, color: 'lilac' },
   { id: 'cadeaux', name: 'Cadeaux', fam: 'loisirs', w: 5, color: 'peach' },
   { id: 'maison', name: 'Maison', fam: 'loisirs', w: 6, color: 'lilac' },
-  { id: 'plaisirs', name: 'Plaisirs', fam: 'loisirs', w: 0, color: 'rose' }, // reçoit ce qui reste après les autres loisirs
+  { id: 'plaisirs', name: 'Plaisirs', fam: 'loisirs', w: 0, color: 'rose' },
   { id: 'autre', name: 'Autre', fam: 'loisirs', w: 4, color: 'grey' }, // « Autre » + quelques mots
 ];
 // Enveloppes d'épargne de départ. kind : coussin (cible 3 mois d'obligatoire), invest, projet (montant + date),
@@ -228,5 +228,5 @@ export const PARTS = {
   annuel: { color: 'peach', text: 'Les factures qui tombent une fois par an. Un peu chaque mois, la plus proche d’abord, pour ne jamais être surprise.' },
   epargne: { color: 'sky', text: 'L’argent mis de côté, rangé par but : imprévus, voyage, coussin de sécurité, puis investir. À virer sur ton livret.' },
   loisirs: { color: 'rose', text: 'Ce que tu choisis de dépenser : shopping, restos, sorties, cadeaux. Avec l’obligatoire, c’est le « Il te reste » de l’accueil.' },
-  marge: { color: 'grey', text: 'Ce qui n’est attribué nulle part : il reste sur ton compte, en marge de sécurité.' },
+  marge: { color: 'grey', text: 'Ce qui reste de ton salaire et n’est attribué nulle part. Touche « Répartir » pour lui donner une place.' },
 };

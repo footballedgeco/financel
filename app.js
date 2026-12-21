@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '2.3.2';
+const APP_VERSION = '2.4.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -1289,6 +1289,7 @@ S.budget = () => {
   const sum = summary(ym);
   const isNow = ym === thisMonth();
   const future = ym > thisMonth();
+  const past = ym < thisMonth();
   const setYm = (n) => { budgetYm = M.addMonths(ym, n); render(true); };
   const fix = isNow ? M.overspendFix(sum) : null;
   const statusTxt = (c) => c.quota === 0 && c.spent > 0 ? `Pas de budget prévu · ${euro(c.spent)}` : c.light === 'ok' ? `Il reste ${euro(c.left)}` : c.light === 'warn' ? `Attention : ${c.pct}\u00a0%` : `Dépassé de ${euro(-c.left)}`;
@@ -1306,6 +1307,9 @@ S.budget = () => {
     h('button', { class: 'card treelink', onclick: () => go('arbre') }, h('span', { class: 'ti' }, icon('tree', 22)), h('span', null, h('strong', null, 'L’arbre de ton argent'), h('span', { class: 'sub' }, 'Où va chaque euro de ton salaire')), icon('chev', 18)),
     sum.annualPaid ? h('p', { class: 'small' }, `Dépenses annuelles payées ce mois-ci : ${euro(sum.annualPaid)}, dont ${euro(sum.annualOverflow)} hors cagnotte.`) : null,
     sum.freeQuota === 0 ? h('section', { class: 'card' }, h('p', null, 'Aucun montant prévu pour l’instant.'), h('button', { onclick: () => go('repartition') }, 'Régler ma répartition par défaut')) : null,
+    !past && M.monthPlan(ST, ym).free > 0 ? h('section', { class: 'todo' },
+      h('p', { class: 't' }, `${euro(M.monthPlan(ST, ym).free)} de ton salaire ne sont attribués nulle part${isNow ? ' ce mois-ci' : ''}.`),
+      h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => openFree(null, M.monthPlan(ST, ym).free, ym) }, 'Répartir'))) : null,
     sum.fams.map((f) => famCard(f.id, f.list, f.tot, ym, isNow, statusTxt)),
     h('button', { class: 'secondary', onclick: () => go('famEdit', {}) }, '+ Nouvelle catégorie'),
     !future && sum.pending ? h('button', { class: 'secondary', onclick: () => go('classer') }, `À classer : ${euro(sum.pending, true)}`) : null,
@@ -1407,11 +1411,11 @@ S.cat = ({ id, ym = thisMonth() }) => {
   const list = M.live(OPS).filter((o) => M.isExpense(o) && o.cat === id && o.date.startsWith(ym)).sort((a, b) => b.date.localeCompare(a.date));
   return [
     backBar(prevLabel()),
-    ...title(c.name, [(M.famById(ST, c.fam) || { name: '' }).name, c.id === 'plaisirs' ? 'Reçoit ce qui reste du salaire une fois tout le reste prévu.' : (M.famById(ST, c.fam) || {}).help].filter(Boolean).join(' · ')),
+    ...title(c.name, [(M.famById(ST, c.fam) || { name: '' }).name, (M.famById(ST, c.fam) || {}).help].filter(Boolean).join(' · ')),
     h('section', { class: 'card' },
       h('div', { class: 'between' }, h('span', { class: 'muted' }, cap(M.monthName(ym))), h('span', { class: 'amt' }, `${euro(s.spent)} / ${euro(s.quota)}`)),
       bar(s.spent, s.quota, s.light === 'ok' ? '' : s.light),
-      c.id === 'plaisirs' ? h('p', { class: 'small' }, 'Son budget, c’est ce qui reste du salaire une fois tout le reste prévu. Pour le changer, change les autres lignes de ta répartition.') : ym < thisMonth() ? h('p', { class: 'small' }, 'Ce mois est passé : son budget ne se change plus.') : h('button', { class: 'secondary', onclick: async () => {
+      ym < thisMonth() ? h('p', { class: 'small' }, 'Ce mois est passé : son budget ne se change plus.') : h('button', { class: 'secondary', onclick: async () => {
         const now = ym === thisMonth();
         const mn = M.monthName(ym);
         const scope = await ask('Changer le budget', now ? 'Pour ce mois-ci seulement, ou pour tous les mois (ta répartition par défaut) ?' : `Pour ${mn} seulement, ou pour tous les mois (ta répartition par défaut, dès maintenant) ?`, [{ value: 'month', label: now ? 'Ce mois-ci seulement' : `${cap(mn)} seulement`, kind: 'secondary' }, { value: 'default', label: 'Tous les mois (par défaut)' }]);
@@ -1435,7 +1439,7 @@ S.cats = () => [
     h('div', { class: 'between' }, h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor(f.id)}` }), f.name),
       h('button', { class: 'link', onclick: () => go('famEdit', { id: f.id }) }, 'Modifier')),
     f.help ? h('p', { class: 'small' }, f.help) : null,
-    h('ul', { class: 'list' }, ST.cats.filter((c) => c.fam === f.id).map((c) => item(c.name, c.id === 'plaisirs' ? 'le reste du salaire' : recNames(c.id), c.id === 'plaisirs' ? 'le reste' : euro(c.quota || 0) + '/mois', () => go('catEdit', { id: c.id })))),
+    h('ul', { class: 'list' }, ST.cats.filter((c) => c.fam === f.id).map((c) => item(c.name, recNames(c.id), euro(c.quota || 0) + '/mois', () => go('catEdit', { id: c.id })))),
     h('button', { class: 'link', onclick: () => go('catEdit', { fam: f.id }) }, '+ Ajouter une sous-catégorie'))),
   h('section', { class: 'card' },
     h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor('epargne')}` }), C.EPARGNE.name), h('p', { class: 'small' }, C.EPARGNE.help),
@@ -1480,7 +1484,7 @@ S.famEdit = ({ id }) => {
       ST.families = ST.families.filter((x) => x.id !== id);
       await saveState(); toast('Supprimée.'); back();
     } }, 'Supprimer cette catégorie') : null,
-    fixed ? h('p', { class: 'small' }, id === 'oblig' ? 'Obligatoire passe toujours en premier dans l’arbre : elle ne se supprime pas.' : 'Loisirs contient « Plaisirs », qui reçoit ce qui reste du salaire : elle ne se supprime pas.') : null,
+    fixed ? h('p', { class: 'small' }, id === 'oblig' ? 'Obligatoire passe toujours en premier dans l’arbre : elle ne se supprime pas.' : 'Loisirs ne se supprime pas : c’est là que vont les nouvelles sous-catégories par défaut. Ses sous-catégories, elles, se suppriment.') : null,
   ];
 };
 /** Les paiements récurrents reliés à une sous-catégorie, en une ligne. */
@@ -1495,25 +1499,24 @@ S.catEdit = ({ id, fam: famPreset }) => {
   const fam = h('select', { id: 'cf' }, M.families(ST).map((f) => h('option', { value: f.id }, f.name)));
   fam.value = c.fam;
   const used = id ? OPS.filter((o) => o.cat === id).length : 0;
-  const isPl = id === 'plaisirs';
   return [
     backBar(prevLabel()),
     ...title(id ? 'Modifier la sous-catégorie' : 'Nouvelle sous-catégorie', id ? null : 'Elle apparaîtra dans le budget, l’arbre et les cases pour classer. Si tu lui donnes un montant, tu choisis ensuite d’où il vient.'),
     h('label', null, 'Nom', name),
-    isPl ? null : h('label', null, 'Dans la catégorie', fam),
-    isPl ? h('p', { class: 'small' }, '« Plaisirs » reçoit ce qui reste du salaire une fois tout le reste prévu : son montant se calcule tout seul.') : h('label', null, 'Montant par mois, par défaut (€)', amountInput('cq', c.quota)),
+    h('label', null, 'Dans la catégorie', fam),
+    h('label', null, 'Montant par mois, par défaut (€)', amountInput('cq', c.quota)),
     h('button', { onclick: async () => {
       if (!name.value.trim()) return toast('Donne un nom.');
-      const q = isPl ? 0 : readAmount('cq') || 0;
+      const q = readAmount('cq') || 0;
       const before = id ? c.quota || 0 : 0;
-      Object.assign(c, { name: name.value.trim(), fam: isPl ? c.fam : fam.value });
+      Object.assign(c, { name: name.value.trim(), fam: fam.value });
       if (!id) { c.id = 'c-' + uid().slice(0, 8); c.quota = 0; ST.cats.push(c); }
       await saveState(); back();
-      if (!isPl && q !== before) changeLine('cat:' + c.id, c.name, 'default', before, q);
+      if (q !== before) changeLine('cat:' + c.id, c.name, 'default', before, q);
       else toast('Enregistré.');
     } }, 'Enregistrer'),
     id && M.isSpendCat(c) ? recCard(id) : null,
-    id && id !== 'autre' && !isPl ? h('button', { class: 'danger', onclick: async () => {
+    id && id !== 'autre' ? h('button', { class: 'danger', onclick: async () => {
       const anns = M.activeAnnuals(ST).filter((a) => a.cat === id);
       const what = [used ? plural(used, 'paiement', 'paiements') : null, ST.recurrents.some((r) => r.cat === id) ? 'ses paiements récurrents' : null, anns.length ? `ses dépenses à venir (${anns.map((a) => a.name).join(', ')})` : null].filter(Boolean);
       if (!(await ask(`Supprimer « ${c.name} » ?`, (what.length ? `${cap(what.join(', '))} passeront dans « Autre ». ` : '') + (c.quota ? `Ses ${euro(c.quota)} par mois iront où tu le diras.` : ''), [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
@@ -1533,7 +1536,7 @@ S.catEdit = ({ id, fam: famPreset }) => {
 /**
  * Écran commun : un montant à prendre (dir 'take') ou à remettre (dir 'give'), réparti librement en plusieurs
  * parts sur les sous-catégories, les projets d'épargne (et l'épargne déjà faite pour un dépassement).
- * Plaisirs n'en fait pas partie : tout le montant va sur les lignes choisies. opts.apply(picks) enregistre.
+ * Tout le montant va sur les lignes choisies. opts.apply(picks) enregistre.
  */
 const MOVES = {};
 function redistribute(opts) {
@@ -1547,7 +1550,7 @@ S.redistribuer = ({ k }) => {
   const ym = o.ym || thisMonth();
   const take = o.dir === 'take';
   const rows = M.moveSources(ST, OPS, ym, { scope: o.scope, dir: o.dir, exclude: o.exclude, withSaved: o.withSaved, today: today() });
-  const others = rows.filter((r) => r.key !== 'cat:plaisirs');
+  const others = rows;
   const val = o.val = o.val || {};
   const famName = (f) => (f === 'epargne' ? 'Épargne : projets' : f === 'saved' ? 'Épargne déjà mise de côté' : f === 'income' ? 'De l’argent en plus ce mois-ci' : (M.famById(ST, f) || { name: f }).name);
   const colOf = (f) => (f === 'saved' ? 'var(--f-grey)' : f === 'income' ? 'var(--ok, #2e9e6b)' : partColor(f));
@@ -1623,6 +1626,13 @@ function changeLine(key, label, scope, cur, next, { fromShown = false, ym = this
     done: `${label} : ${euro(next)}${scope === 'month' ? ' ' + when : ' par mois'}.`,
   });
 }
+/** De l'argent attribué nulle part : où le mettre (ce mois-ci ou chaque mois). */
+async function openFree(scope, amount, ym = thisMonth()) {
+  if (!(amount > 0)) return;
+  if (!scope) scope = await ask(`${euro(amount)} pas encore attribués`, 'Les répartir pour ce mois-ci seulement, ou chaque mois (ta répartition par défaut) ?', [{ value: 'month', label: 'Ce mois-ci seulement', kind: 'secondary' }, { value: 'default', label: 'Chaque mois' }, { value: null, label: 'Annuler', kind: 'link' }]);
+  if (!scope) return;
+  redistribute({ dir: 'give', scope, ym, amount, title: `${euro(amount)} à attribuer`, text: `Ce qui reste de ton salaire${scope === 'month' ? ' ce mois-ci' : ' chaque mois'}. Où le mettre ? Répartis-le en une ou plusieurs parts.`, apply: (picks) => M.applyMoves(ST, ym, scope, 'give', picks), done: 'C’est attribué.' });
+}
 /** Une sous-catégorie dépassée : d'où prendre la différence (ce mois-ci). */
 function openOverspend(id) {
   const ym = thisMonth();
@@ -1666,7 +1676,6 @@ function previewTree(split, ym) {
 }
 /** Changer le montant par défaut d'une sous-catégorie (tous les mois) : la différence est redistribuée. */
 async function editDefault(c) {
-  if (c.id === 'plaisirs') return toast('« Plaisirs » reçoit ce qui reste du salaire : change plutôt les autres lignes.');
   const v = await askAmount(`${c.name} : montant par défaut`, 'Le même chaque mois. Un dépassement un mois ne le change pas. Ensuite tu choisis où prendre ou remettre la différence.', c.quota ? (c.quota / 100).toLocaleString('fr-FR') : '', { zero: true });
   if (typeof v !== 'number') return;
   changeLine('cat:' + c.id, c.name, 'default', c.quota || 0, v);
@@ -1694,14 +1703,12 @@ S.repartition = () => {
   if (dst.months[ym]) for (const k of ['adjust', 'saveCut', 'saveAdj', 'cover', 'raised']) delete dst.months[ym][k];
   const mp = M.monthPlan(dst, ym);
   const tree = M.moneyTree(dst, OPS, ym);
-  const cats = (fam) => ST.cats.filter((c) => c.fam === fam && M.isSpendCat(c)).sort((x, y) => (x.id === 'plaisirs') - (y.id === 'plaisirs'));
+  const cats = (fam) => ST.cats.filter((c) => c.fam === fam && M.isSpendCat(c));
   const envName = (id) => (M.env(ST, id) || {}).name || id;
   const fams = M.families(ST);
-  const catLine = (c) => c.id === 'plaisirs'
-    ? item('Plaisirs', 'le reste du salaire, tout seul', euro(mp.alloc.plaisirs || 0), () => go('cat', { id: 'plaisirs' }))
-    : item(c.name, [M.recMonthly(ST, c.id) ? 'paiement fixe' : null, M.smoothQuota(ST, c.id, ym) ? `+ ${euro(M.smoothQuota(ST, c.id, ym))} lissés` : null, mp.annByCat[c.id] ? `+ ${euro(mp.annByCat[c.id])} de dépenses à venir` : null].filter(Boolean).join(' · ') || null, euro(c.quota || 0), () => editDefault(c));
+  const catLine = (c) => item(c.name, [M.recMonthly(ST, c.id) ? 'paiement fixe' : null, M.smoothQuota(ST, c.id, ym) ? `+ ${euro(M.smoothQuota(ST, c.id, ym))} lissés` : null, mp.annByCat[c.id] ? `+ ${euro(mp.annByCat[c.id])} de dépenses à venir` : null].filter(Boolean).join(' · ') || null, euro(c.quota || 0), () => editDefault(c));
   const famSec = (f, n) => h('section', { class: 'card' },
-    h('div', { class: 'between' }, h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor(f.id)}` }), `${n}. ${f.name}`), h('span', { class: 'amt' }, euro((mp.famTot[f.id] || 0) + (f.id === 'loisirs' ? mp.alloc.plaisirs || 0 : 0)))),
+    h('div', { class: 'between' }, h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor(f.id)}` }), `${n}. ${f.name}`), h('span', { class: 'amt' }, euro(mp.famTot[f.id] || 0))),
     h('ul', { class: 'list' }, cats(f.id).map(catLine)),
     h('button', { class: 'link', onclick: () => go('catEdit', { fam: f.id }) }, '+ Ajouter une sous-catégorie'));
   return [
@@ -1717,6 +1724,7 @@ S.repartition = () => {
       mp.projects.length ? h('ul', { class: 'list' }, mp.projects.map((p) => item(envName(p.id), (M.env(ST, p.id) || {}).end ? 'calculé depuis son objectif' : 'montant fixe', euro(p.cents), () => go('env', { id: p.id })))) : h('p', { class: 'small' }, 'Aucun projet pour l’instant.'),
       h('button', { class: 'link', onclick: () => go('projetNew') }, '+ Nouveau projet d’épargne')),
     fams.filter((f) => f.id !== 'oblig').map((f, i) => famSec(f, i + 3)),
+    mp.free ? h('section', { class: 'todo' }, h('p', { class: 't' }, `${euro(mp.free)} de ton salaire ne sont attribués nulle part chaque mois.`), h('button', { class: 'strong inline', onclick: () => openFree('default', mp.free) }, 'Répartir')) : null,
     mp.deficit ? h('section', { class: 'todo' }, h('p', { class: 't' }, `Il manque ${euro(mp.deficit)} chaque mois : ce qui est prévu dépasse ton salaire.`), h('button', { class: 'strong inline', onclick: () => redistribute({ dir: 'take', scope: 'default', amount: mp.deficit, title: `Il manque ${euro(mp.deficit)} chaque mois`, apply: (picks) => M.applyMoves(ST, ym, 'default', 'take', picks) }) }, 'Où le prendre ?')) : null,
     h('button', { class: 'secondary', onclick: () => go('famEdit', {}) }, '+ Nouvelle catégorie'),
     h('button', { class: 'link', onclick: () => go('cats') }, 'Gérer mes catégories'),
@@ -2458,7 +2466,7 @@ S.onb = () => {
     h('section', { class: 'card' }, h('ul', { class: 'list' },
       item('Obligatoire', 'loyer, énergie, courses, dépenses annuelles…', euro(pp.oblig)),
       item('Épargne', 'ton coussin de sécurité, puis tes projets', euro(pp.savings)),
-      item('Loisirs', 'shopping, restos, sorties… le reste dans « Plaisirs »', euro(pp.loisirs)))),
+      item('Loisirs', 'shopping, restos, sorties, plaisirs…', euro(pp.loisirs)))),
     h('p', { class: 'small' }, 'Point de départ : la règle 50/30/20. Tu pourras tout changer dans Réglages › Ma répartition par défaut.'),
     h('button', { onclick: async () => {
       M.applySplit(ST, split, thisMonth());
@@ -2762,14 +2770,14 @@ function explainNode(node, part) {
     h('p', { class: 'kicker', style: `color:${partColor(pid)}` }, part && part.id !== node.id ? part.label : pid === 'salaire' ? 'Ce qui entre' : 'Une part de ton salaire'),
     h('h2', null, node.label),
     h('p', { class: 'big' }, euro(node.cents)),
-    node.cat === 'plaisirs' ? h('p', { class: 'muted' }, 'Ce qui reste du salaire une fois tout le reste prévu.') : node.cat ? h('p', { class: 'muted' }, 'Son montant par défaut se règle dans Réglages › Ma répartition par défaut.') : null,
+    node.free ? h('p', { class: 'muted' }, 'Ce qui reste du salaire une fois tout le reste prévu : donne-lui une place.') : node.cat ? h('p', { class: 'muted' }, 'Son montant par défaut se règle dans Réglages › Ma répartition par défaut.') : null,
     h('p', null, info.text),
     node.annual && node.cat ? (() => {
       const anns = M.activeAnnuals(ST).filter((a) => a.repeat !== 'variable' && M.annualCat(ST, a) === node.cat);
       return h('div', { class: 'annin' }, h('p', { class: 'small' }, `Dont ${euro(node.annual)} pour des dépenses à venir rangées ici :`),
         h('ul', { class: 'list' }, anns.map((a) => item(a.name, 'touche pour la ranger ailleurs', euro(a.st ? a.st.monthly : M.annualStatus(a, thisMonth()).monthly), () => { closeOverlay(); go('annuelEdit', { id: a.id }); }))));
     })() : null,
-    act ? h('button', { onclick: act[1] }, act[0]) : null,
+    node.free || pid === 'marge' ? h('button', { onclick: () => { closeOverlay(); openFree('month', node.cents); } }, 'Répartir') : act ? h('button', { onclick: act[1] }, act[0]) : null,
     h('button', { class: 'link', onclick: () => closeOverlay() }, 'Fermer'),
   ]);
 }
@@ -2783,7 +2791,7 @@ S.arbre = () => {
     ready ? h('section', { class: 'legend' }, tree.parts.map((p) => h('button', { class: 'leg', onclick: () => explainNode(p, p) },
       h('span', { class: 'sw', style: `background:${partColor(p.id)}` }), h('span', null, p.label), h('span', { class: 'amt' }, euro(p.cents))))) : null,
     ready && tree.deficit > 0 ? h('section', { class: 'todo' }, h('p', { class: 't' }, `Ce qui est prévu dépasse ton salaire de ${euro(tree.deficit)}.`), h('button', { class: 'strong inline', onclick: openDeficit }, 'Où le prendre ?')) : null,
-    h('p', { class: 'small' }, 'Les montants sont ceux prévus ce mois-ci, changements du mois compris. Ce qui n’est prévu nulle part va dans « Plaisirs ».'),
+    h('p', { class: 'small' }, 'Les montants sont ceux prévus ce mois-ci, changements du mois compris. Ce qui n’est prévu nulle part apparaît en « Pas encore attribué » : touche-le pour le répartir.'),
     h('div', { class: 'links' },
       h('button', { class: 'link', onclick: () => go('repartition') }, 'Ma répartition par défaut'),
       h('button', { class: 'link', onclick: () => go('ajout', { sens: 'in' }) }, '+ Ajouter une entrée d’argent')),
