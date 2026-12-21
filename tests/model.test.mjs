@@ -639,3 +639,27 @@ test('format 11 : « Plaisirs » garde ce qu’elle recevait, puis se change et 
   assert.ok(!again.cats.some((c) => c.id === 'plaisirs'));
   assert.equal(M.monthPlan(again, '2026-12').free, before);
 });
+
+test('mois à venir : projection comme si chaque mois se passait comme prévu', () => {
+  const s = st0();
+  s.profile.salary = 200000;
+  s.envelopes.push({ id: 'v', kind: 'pot', name: 'Japon', target: 120000, end: '2027-11', saved: 0 });
+  s.annuals = [{ id: 'ass', name: 'Assurance', cents: 60000, due: '2027-03', repeat: 'annuel', saved: 0, active: true, cat: 'factures' }];
+  M.catById(s, 'plaisirs').quota += M.monthPlan(s, '2026-12').free;
+  try {
+    M.setBaseMonth('2026-12');
+    const dec = M.monthPlan(s, '2026-12');
+    for (const ym of ['2027-01', '2027-02']) {
+      const p = M.monthPlan(s, ym);
+      assert.equal(p.deficit, 0, ym); // sans projection : 110 € puis 420 € « manquants »
+      assert.equal(p.savings, dec.savings, ym);
+      assert.equal(p.annualTotal, dec.annualTotal, ym);
+    }
+    // l'assurance est payée en mars : ce qu'on mettait de côté pour elle se libère
+    assert.equal(M.monthPlan(s, '2027-04').annualTotal, 5000 + 500);
+    assert.ok(M.monthPlan(s, '2027-04').free > 0);
+    // le vrai état n'est pas touché
+    assert.equal(s.envelopes.find((e) => e.id === 'v').saved, 0);
+    assert.equal(s.annuals[0].saved, 0);
+  } finally { M.setBaseMonth(null); }
+});

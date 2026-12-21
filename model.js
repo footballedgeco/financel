@@ -921,7 +921,34 @@ const byName = (a, b) => a.name.localeCompare(b.name, 'fr', { sensitivity: 'base
  * par l'utilisatrice (applyMoves) : rien ne bouge en douce.
  * deficit > 0 : ce qui est prévu dépasse le salaire (mo.cover : ce qui a été pris sur l'épargne déjà faite).
  */
+/** Le mois en cours, vu par l'app : un mois plus loin est une projection (setBaseMonth). */
+let BASE_YM = null;
+export const setBaseMonth = (ym) => { BASE_YM = ym; };
+/**
+ * Un mois à venir, comme si chaque mois d'ici là se passait comme prévu : l'épargne de chaque projet et les
+ * cagnottes des dépenses annuelles avancent, les échéances passées sont payées. Sans ça, un projet daté ou une
+ * dépense annuelle demanderait de plus en plus chaque mois (rien n'aurait été mis de côté entre-temps).
+ */
+function projectTo(st, ym) {
+  const cur = { ...st, envelopes: st.envelopes.map((e) => ({ ...e })), annuals: (st.annuals || []).map((a) => ({ ...a })), __proj: true };
+  for (let m = BASE_YM; monthsBetween(m, ym) > 0; m = addMonths(m, 1)) {
+    const done = !!(st.months[m] || {}).saved; // déjà viré ce mois-là : déjà compté dans « saved »
+    const p = monthPlan(cur, m);
+    if (!done) {
+      for (const x of p.projects) { const e = cur.envelopes.find((y) => y.id === x.id); if (e) e.saved = (e.saved || 0) + x.cents; }
+      for (const x of p.annual.parts) { const a = cur.annuals.find((y) => y.id === x.id); if (a) a.saved = (a.saved || 0) + x.cents; }
+    }
+    for (const a of cur.annuals) {
+      if (a.active === false || a.repeat === 'variable' || !a.due || monthsBetween(a.due, m) < 0) continue;
+      a.saved = a.smooth && a.repeat !== 'une-fois' ? (a.saved || 0) - a.cents : Math.max(0, (a.saved || 0) - a.cents);
+      if (a.repeat === 'une-fois') a.active = false;
+      else while (monthsBetween(a.due, m) >= 0) a.due = addMonths(a.due, periodOf(a));
+    }
+  }
+  return cur;
+}
 export function monthPlan(st, ym) {
+  if (BASE_YM && !st.__proj && monthsBetween(BASE_YM, ym) > 0) return monthPlan(projectTo(st, ym), ym);
   const salary = st.profile.salary || 0;
   const mo = st.months[ym] || {};
   const spendCats = st.cats.filter(isSpendCat);

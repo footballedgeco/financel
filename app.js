@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -396,6 +396,7 @@ const TABS = [['home', 'Aujourd’hui'], ['budget', 'Budget'], ['annuel', 'Annue
 const S = {}; // écrans
 function current() { return nav.stack.length ? nav.stack[nav.stack.length - 1] : { name: nav.tab, params: {} }; }
 function render(keepScroll) {
+  M.setBaseMonth(thisMonth());
   if (!ST) return;
   const y = window.scrollY;
   const cur = current();
@@ -1307,6 +1308,9 @@ S.budget = () => {
     h('button', { class: 'card treelink', onclick: () => go('arbre') }, h('span', { class: 'ti' }, icon('tree', 22)), h('span', null, h('strong', null, 'L’arbre de ton argent'), h('span', { class: 'sub' }, 'Où va chaque euro de ton salaire')), icon('chev', 18)),
     sum.annualPaid ? h('p', { class: 'small' }, `Dépenses annuelles payées ce mois-ci : ${euro(sum.annualPaid)}, dont ${euro(sum.annualOverflow)} hors cagnotte.`) : null,
     sum.freeQuota === 0 ? h('section', { class: 'card' }, h('p', null, 'Aucun montant prévu pour l’instant.'), h('button', { onclick: () => go('repartition') }, 'Régler ma répartition par défaut')) : null,
+    future && M.monthPlan(ST, ym).deficit > 0 ? h('section', { class: 'todo' },
+      h('p', { class: 't' }, `En ${M.monthName(ym)}, ce qui est prévu dépassera ton salaire de ${euro(M.monthPlan(ST, ym).deficit)}.`),
+      h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => openDeficit(ym) }, 'Où le prendre ?'))) : null,
     !past && M.monthPlan(ST, ym).free > 0 ? h('section', { class: 'todo' },
       h('p', { class: 't' }, `${euro(M.monthPlan(ST, ym).free)} de ton salaire ne sont attribués nulle part${isNow ? ' ce mois-ci' : ''}.`),
       h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => openFree(null, M.monthPlan(ST, ym).free, ym) }, 'Répartir'))) : null,
@@ -1629,6 +1633,7 @@ function changeLine(key, label, scope, cur, next, { fromShown = false, ym = this
 /** De l'argent attribué nulle part : où le mettre (ce mois-ci ou chaque mois). */
 async function openFree(scope, amount, ym = thisMonth()) {
   if (!(amount > 0)) return;
+  if (!scope && ym !== thisMonth()) scope = 'month'; // un mois à venir : ce qui s'y libère ne vaut que pour lui
   if (!scope) scope = await ask(`${euro(amount)} pas encore attribués`, 'Les répartir pour ce mois-ci seulement, ou chaque mois (ta répartition par défaut) ?', [{ value: 'month', label: 'Ce mois-ci seulement', kind: 'secondary' }, { value: 'default', label: 'Chaque mois' }, { value: null, label: 'Annuler', kind: 'link' }]);
   if (!scope) return;
   redistribute({ dir: 'give', scope, ym, amount, title: `${euro(amount)} à attribuer`, text: `Ce qui reste de ton salaire${scope === 'month' ? ' ce mois-ci' : ' chaque mois'}. Où le mettre ? Répartis-le en une ou plusieurs parts.`, apply: (picks) => M.applyMoves(ST, ym, scope, 'give', picks), done: 'C’est attribué.' });
@@ -1645,11 +1650,12 @@ function openOverspend(id) {
     apply: (picks) => M.coverOverspend(ST, ym, id, picks), done: 'Équilibré.' });
 }
 /** Ce qui est prévu dépasse le salaire : d'où prendre le manque (ce mois-ci). */
-function openDeficit() {
-  const ym = thisMonth();
+function openDeficit(ym = thisMonth()) {
+  if (typeof ym !== 'string') ym = thisMonth();
+  const now = ym === thisMonth();
   const d = M.monthPlan(ST, ym).deficit;
   if (!d) return toast('Ton salaire couvre tout ce qui est prévu.');
-  redistribute({ dir: 'take', scope: 'month', amount: d, withSaved: true, title: `Il manque ${euro(d)} ce mois-ci`, text: 'Ce qui est prévu dépasse ton salaire. Choisis d’où prendre la différence, en une ou plusieurs parts.', apply: (picks) => M.applyMoves(ST, ym, 'month', 'take', picks) });
+  redistribute({ dir: 'take', scope: 'month', ym, amount: d, withSaved: now, title: `Il manque ${euro(d)} ${now ? 'ce mois-ci' : 'en ' + M.monthName(ym)}`, text: 'Ce qui est prévu dépasse ton salaire. Choisis d’où prendre la différence, en une ou plusieurs parts.', apply: (picks) => M.applyMoves(ST, ym, 'month', 'take', picks) });
 }
 /** Un dépassement qui n'en est plus un : revenir au montant d'avant et dire où remettre l'argent. */
 function openGiveBack(x) {
