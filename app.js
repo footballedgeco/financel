@@ -1869,7 +1869,8 @@ function projectCard(e, ym) {
   const target = e.kind === 'coussin' ? (e.target || M.cushionTarget(ST)) : e.target || 0;
   const monthly = M.potMonthly(ST, e, ym);
   const pct = target ? ((e.saved || 0) / target) * 100 : 0;
-  const sub = e.end ? `${euro(monthly)} par mois · jusqu’en ${M.monthName(e.end, true)}` : monthly ? `${euro(monthly)} par mois` : target ? 'Pas de date : fixe-en une pour le lisser' : 'Touche pour fixer un objectif';
+  const late = M.goalLate(e, ym);
+  const sub = late ? `Date passée : il manque ${euro(late)}` : target && (e.saved || 0) >= target && e.kind !== 'coussin' ? 'Objectif atteint 🎉' : e.end ? `${euro(monthly)} par mois · jusqu’en ${M.monthName(e.end, true)}` : monthly ? `${euro(monthly)} par mois` : target ? 'Pas de date : fixe-en une pour le lisser' : 'Touche pour fixer un objectif';
   return h('button', { class: 'card proj', onclick: () => go('env', { id: e.id }) },
     target ? ring(pct) : h('span', { class: 'ring empty' }, icon('epargne', 24)),
     h('span', { class: 'proj-txt' },
@@ -1933,7 +1934,7 @@ S.epargne = () => {
 async function changeGoal(e, patch) {
   const ym = thisMonth();
   const before = M.potMonthly(ST, e, ym);
-  Object.assign(e, patch);
+  if (typeof patch === 'function') patch(); else Object.assign(e, patch);
   const after = M.potMonthly(ST, e, ym);
   const diff = after - before;
   await saveState();
@@ -1987,12 +1988,13 @@ S.env = ({ id }) => {
   const mo = ST.months[ym] || {};
   const thisPart = (M.monthPlan(ST, ym).projects.find((p) => p.id === e.id) || { cents: 0 }).cents;
   const goalMode = !!(e.target && e.end);
+  const late = M.goalLate(e, ym);
   const adv = M.envelopeAdvice(e, ym);
   const move = async (sign) => {
-    const c = await askAmount(sign > 0 ? 'Combien as-tu ajouté ?' : 'Combien as-tu retiré ?', null);
+    const c = await askAmount(sign > 0 ? 'Combien as-tu ajouté ?' : 'Combien as-tu retiré ?', sign > 0 ? 'Un virement en plus vers ton livret pour ce projet.' : goalMode ? 'Pour une dépense de ce projet, classe plutôt le paiement « Payé avec mon épargne » : l’objectif suit. Un retrait, lui, devra être remis d’ici la date.' : null);
     if (!c) return;
-    const before = e.saved || 0;
-    e.saved = Math.max(0, before + sign * c); M.holderMoved(ST, 'env:' + e.id, e.saved - before); await saveState(); render(true);
+    // un projet daté recalcule son montant par mois : la différence est prise (ou remise) là où on le dit
+    await changeGoal(e, () => { const before = e.saved || 0; e.saved = Math.max(0, before + sign * c); M.holderMoved(ST, 'env:' + e.id, e.saved - before); });
   };
   return [
     backBar(prevLabel()),
@@ -2000,7 +2002,8 @@ S.env = ({ id }) => {
     h('section', { class: 'card center' },
       target ? ring(((e.saved || 0) / target) * 100, 120) : null,
       h('p', { class: 'big' }, euro(e.saved || 0)),
-      target ? h('p', { class: 'muted' }, `sur ${euro(target)}`) : null),
+      target ? h('p', { class: 'muted' }, `sur ${euro(target)}`) : null,
+      e.spent ? h('p', { class: 'small' }, `Déjà dépensé pour ce projet : ${euro(e.spent)} (payé avec cette épargne, déduit de l’objectif)`) : null),
     h('section', { class: 'card' },
       h('h3', null, 'Comment je mets de côté'),
       e.kind === 'coussin' ? null : h('div', { class: 'seg', role: 'group', 'aria-label': 'Façon de mettre de côté' },
@@ -2017,7 +2020,10 @@ S.env = ({ id }) => {
           if (typeof c === 'number') await changeGoal(e, { monthly: c || 0 });
         }) : null,
         e.kind === 'coussin' && !e.end ? item('Ou une date', 'pour calculer le montant par mois', 'à fixer', () => askEnd(e)) : null),
-      h('p', { class: 'msg ' + (monthly ? 'ok' : '') }, goalMode && target ? (monthly ? `${euro(monthly)} par mois pendant ${plural(M.monthsBetween(ym, e.end) + 1, 'mois', 'mois')} : c’est ce qui apparaît dans l’arbre, branche Épargne.` : 'Objectif atteint 🎉') : monthly ? `${euro(monthly)} par mois, dans l’arbre.` : 'Choisis un montant par mois, ou un objectif et une date.')),
+      late ? h('section', { class: 'todo' }, h('p', { class: 't' }, `La date (${M.monthName(e.end, true)}) est passée : il manque ${euro(late)} pour l’objectif.`),
+        h('p', null, 'Rien n’est plus mis de côté pour ce projet. Choisis une nouvelle date, passe en montant par mois, ou baisse l’objectif.'),
+        h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => askEnd(e) }, 'Nouvelle date'))) : null,
+      !late && target && (e.saved || 0) >= target && e.kind !== 'coussin' ? h('p', { class: 'msg ok' }, `Objectif atteint 🎉 ${euro(e.saved || 0)} de côté.`) : h('p', { class: 'msg ' + (monthly ? 'ok' : '') }, goalMode && target ? (monthly ? `${euro(monthly)} par mois pendant ${plural(M.monthsBetween(ym, e.end) + 1, 'mois', 'mois')} : c’est ce qui apparaît dans l’arbre, branche Épargne.` : 'Objectif atteint 🎉') : monthly ? `${euro(monthly)} par mois, dans l’arbre.` : 'Choisis un montant par mois, ou un objectif et une date.')),
     !mo.saved ? h('section', { class: 'card' },
       h('h3', null, 'Ce mois-ci'),
       h('ul', { class: 'list' }, item('Mettre plus (ou moins) ce mois-ci', thisPart !== monthly ? `au lieu de ${euro(monthly)} prévus` : 'sans changer le montant habituel', euro(thisPart), async () => {
@@ -2033,12 +2039,14 @@ S.env = ({ id }) => {
     } }, 'Renommer'),
     e.kind === 'invest' ? h('button', { class: 'link', onclick: () => { nav.tab = 'investir'; nav.stack = []; render(); } }, 'Aller dans Investir') : null,
     e.kind !== 'coussin' ? h('button', { class: 'danger', onclick: async () => {
-      if (!(await ask(`Supprimer « ${e.name} » ?`, e.saved ? `Les ${euro(e.saved)} déjà mis de côté iront dans le coussin de sécurité.` : null, [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
+      const freed = M.potMonthly(ST, e, ym);
+      if (!(await ask(`Supprimer « ${e.name} » ?`, [e.saved ? `Les ${euro(e.saved)} déjà mis de côté iront dans le coussin de sécurité.` : null, freed ? `Ses ${euro(freed)} par mois iront où tu le diras.` : null].filter(Boolean).join(' ') || null, [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
       M.env(ST, 'coussin').saved += e.saved || 0;
       for (const acc of ST.accounts || []) if (acc.alloc && acc.alloc['env:' + id]) { acc.alloc['env:coussin'] = (acc.alloc['env:coussin'] || 0) + acc.alloc['env:' + id]; delete acc.alloc['env:' + id]; }
       ST.envelopes = ST.envelopes.filter((x) => x.id !== id);
       ST.removedEnvelopes = [...new Set([...(ST.removedEnvelopes || []), id])];
       await saveState(); back();
+      if (freed > 0) redistribute({ dir: 'give', scope: 'default', amount: freed, exclude: ['env:' + id], title: `${euro(freed)} libérés chaque mois`, text: `« ${e.name} » est supprimé. Où mettre ce qu’il recevait chaque mois ? Répartis-le en une ou plusieurs parts.`, apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'give', picks), done: 'C’est réparti.' });
     } }, 'Supprimer') : h('p', { class: 'small' }, 'Le coussin de sécurité ne se supprime pas : c’est la base de ton épargne.'),
   ];
 };
@@ -2837,9 +2845,18 @@ S.potPick = ({ id }) => {
       const wasNew = !op.cat && !['annuel', 'epargne'].includes(op.kind);
       releaseAnnual(op);
       const short = Math.max(0, op.cents - (e.saved || 0));
+      if (!(e.saved > 0)) return toast(`Rien n’est encore de côté dans « ${e.name} ».`);
+      let rest = null;
+      if (short) {
+        // pas assez de côté : la partie couverte sort de l'épargne, le reste reste une dépense du mois, à classer
+        const ok = await ask(`Seulement ${euro(e.saved, true)} dans « ${e.name} »`, `${euro(op.cents - short, true)} sortiront de cette épargne. Les ${euro(short, true)} restants sont venus de ton compte : ils restent une dépense du mois, à classer.`, [{ label: 'D’accord', value: true }, { label: 'Annuler', value: false, kind: 'link' }]);
+        if (!ok) return;
+        rest = { id: uid(), date: op.date, cents: short, sens: 'out', origin: 'manuel', createdAt: new Date().toISOString(), note: `Reste de ${euro(op.cents, true)} (${e.name})` };
+        op.cents -= short;
+      }
       M.payFromEnvelope(e, op, ST);
-      await saveOps([op]); await saveState();
-      toast(short ? `Pris sur ${e.name}. Il manquait ${euro(short, true)} : pense à le remettre de côté.` : `Payé avec ${e.name}. Ton budget n’est pas touché.`);
+      await saveOps(rest ? [op, rest] : [op]); await saveState();
+      toast(short ? `${euro(op.cents, true)} pris sur ${e.name}. Classe les ${euro(short, true)} restants.` : `Payé avec ${e.name}. Ton budget n’est pas touché.`);
       afterClassify(wasNew);
     })))),
     h('p', { class: 'small' }, 'Tu as fait le virement depuis ton livret ? C’est exactement ça : l’app retire le montant de cette enveloppe.'),

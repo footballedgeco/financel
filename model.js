@@ -885,11 +885,28 @@ export function payFromEnvelope(e, op, st = null) {
   op.kind = 'epargne'; op.envId = e.id; delete op.cat;
   const before = e.saved || 0;
   e.saved = Math.max(0, before - op.cents);
+  const taken = before - e.saved;
+  op.fromSaved = taken;
+  // un projet daté (voyage…) : ce qui est dépensé pour lui compte comme atteint. L'objectif baisse d'autant,
+  // sinon le montant par mois remonterait comme si l'argent avait été perdu.
+  if (isGoal(e) && taken > 0) { e.target = Math.max(0, e.target - taken); e.spent = (e.spent || 0) + taken; op.targetCut = taken; }
   if (st) holderMoved(st, 'env:' + e.id, e.saved - before);
 }
 export function unpayFromEnvelope(e, op, st = null) {
-  if (e) { e.saved = (e.saved || 0) + op.cents; if (st) holderMoved(st, 'env:' + e.id, op.cents); }
-  delete op.kind; delete op.envId;
+  if (e) {
+    const back = op.fromSaved ?? op.cents;
+    e.saved = (e.saved || 0) + back;
+    if (op.targetCut) { e.target = (e.target || 0) + op.targetCut; e.spent = Math.max(0, (e.spent || 0) - op.targetCut); }
+    if (st) holderMoved(st, 'env:' + e.id, back);
+  }
+  delete op.kind; delete op.envId; delete op.fromSaved; delete op.targetCut;
+}
+/** Un projet « objectif + date » (le coussin de sécurité garde son objectif : il se reconstitue). */
+export const isGoal = (e) => !!(e && e.kind !== 'coussin' && e.target && e.end);
+/** La date d'un projet est passée sans que l'objectif soit atteint : ce qui manque. */
+export function goalLate(e, ym) {
+  if (!(e && e.target && e.end) || monthsBetween(ym, e.end) >= 0) return 0;
+  return Math.max(0, e.target - (e.saved || 0));
 }
 export const env = (st, id) => st.envelopes.find((e) => e.id === id);
 export function cushionTarget(st) {
@@ -967,7 +984,10 @@ export function monthPlan(st, ym) {
   const annualTotal = ann.total + ann.dueNowMissing;
   const oblig = famTot.oblig || 0;
   const sAdj = mo.saveAdj || {};
-  const projects = st.envelopes.map((e) => ({ id: e.id, cents: Math.max(0, potMonthly(st, e, ym) + (sAdj[e.id] || 0)) }));
+  // virements du mois déjà faits : le mois garde ce qui a vraiment été mis de côté (un ajout ou un retrait
+  // fait ensuite ne change que les mois suivants)
+  const done = mo.saved ? Object.fromEntries((mo.savedParts || []).filter((p) => !p.annual).map((p) => [p.id, p.cents])) : null;
+  const projects = st.envelopes.map((e) => ({ id: e.id, cents: done ? done[e.id] || 0 : Math.max(0, potMonthly(st, e, ym) + (sAdj[e.id] || 0)) }));
   // ancien format : une partie de l'épargne du mois prise pour un dépassement, retirée aux derniers projets
   let cut = mo.saveCut || 0;
   for (let i = projects.length - 1; i >= 0 && cut > 0; i--) { const c = Math.min(cut, projects[i].cents); projects[i].cents -= c; cut -= c; }
