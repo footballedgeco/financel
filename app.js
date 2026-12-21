@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.1.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -1408,10 +1408,10 @@ S.cat = ({ id, ym = thisMonth() }) => {
       c.id === 'plaisirs' ? h('p', { class: 'small' }, 'Son budget, c’est ce qui reste du salaire une fois tout le reste prévu. Pour le changer, change les autres lignes de ta répartition.') : h('button', { class: 'secondary', onclick: async () => {
         const scope = await ask('Changer le budget', 'Pour ce mois-ci seulement, ou pour tous les mois (ta répartition par défaut) ?', [{ value: 'month', label: 'Ce mois-ci seulement', kind: 'secondary' }, { value: 'default', label: 'Tous les mois (par défaut)' }]);
         if (!scope) return;
-        const cur = scope === 'month' ? s.quota - M.smoothQuota(ST, c.id, ym) : c.quota || 0;
+        const cur = s.quota - M.smoothQuota(ST, c.id, ym);
         const v = await askAmount(scope === 'month' ? 'Budget de ce mois' : 'Budget par défaut', scope === 'month' ? `Le mois prochain, il revient à ${euro(c.quota || 0)}. Ensuite tu choisis où prendre ou remettre la différence.` : 'Il s’appliquera à tous les mois. Ensuite tu choisis où prendre ou remettre la différence.', (cur / 100 || '').toLocaleString('fr-FR'), { zero: true });
         if (typeof v !== 'number') return;
-        changeLine('cat:' + c.id, c.name, scope, cur, v);
+        changeLine('cat:' + c.id, c.name, scope, cur, v, { fromShown: true });
       } }, 'Changer le budget')),
     list.length ? h('section', { class: 'card' }, h('ul', { class: 'list' }, list.map((o) => item(longDate(o.date), o.note || null, euro(o.cents, true), () => go('op', { id: o.id })))))
       : h('p', { class: 'muted' }, 'Aucune dépense ce mois-ci.'),
@@ -1516,7 +1516,7 @@ S.catEdit = ({ id, fam: famPreset }) => {
       for (const r of ST.recurrents) if (r.cat === id) r.cat = 'autre';
       for (const a of ST.annuals || []) if (a.cat === id) a.cat = 'autre';
       await saveState(); nav.stack = nav.stack.filter((s) => !(s.name === 'cat' && s.params.id === id)); back();
-      if (q > 0) redistribute({ dir: 'give', scope: 'default', amount: q, title: `${euro(q)} libérés chaque mois`, text: `« ${c.name} » est supprimée. Où mettre son montant ? Ce que tu ne places pas va dans « Plaisirs ».`, apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'give', picks) });
+      if (q > 0) redistribute({ dir: 'give', scope: 'default', amount: q, title: `${euro(q)} libérés chaque mois`, text: `« ${c.name} » est supprimée. Où mettre son montant, chaque mois ? Répartis-le en une ou plusieurs parts.`, apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'give', picks) });
     } }, 'Supprimer') : null,
   ];
 };
@@ -1525,7 +1525,7 @@ S.catEdit = ({ id, fam: famPreset }) => {
 /**
  * Écran commun : un montant à prendre (dir 'take') ou à remettre (dir 'give'), réparti librement en plusieurs
  * parts sur les sous-catégories, les projets d'épargne (et l'épargne déjà faite pour un dépassement).
- * Ce qui n'est attribué nulle part va dans « Plaisirs » (le reste du salaire). opts.apply(picks) enregistre.
+ * Plaisirs n'en fait pas partie : tout le montant va sur les lignes choisies. opts.apply(picks) enregistre.
  */
 const MOVES = {};
 function redistribute(opts) {
@@ -1539,31 +1539,22 @@ S.redistribuer = ({ k }) => {
   const ym = thisMonth();
   const take = o.dir === 'take';
   const rows = M.moveSources(ST, OPS, ym, { scope: o.scope, dir: o.dir, exclude: o.exclude, withSaved: o.withSaved, today: today() });
-  const pl = rows.find((r) => r.key === 'cat:plaisirs');
-  const others = rows.filter((r) => r !== pl);
+  const others = rows.filter((r) => r.key !== 'cat:plaisirs');
   const val = o.val = o.val || {};
   const famName = (f) => (f === 'epargne' ? 'Épargne : projets' : f === 'saved' ? 'Épargne déjà mise de côté' : (M.famById(ST, f) || { name: f }).name);
   const colOf = (f) => (f === 'saved' ? 'var(--f-grey)' : partColor(f));
   const groups = [...new Set(others.map((r) => r.fam))];
   const restEl = h('p', { class: 'msg' });
   const barEl = h('div', { class: 'mvbar' });
-  const plEl = h('span', { class: 'amt' });
   const inputs = {};
   const sumVal = () => Object.values(val).reduce((t, v) => t + (v || 0), 0);
   const upd = () => {
     const tot = sumVal();
     const rest = o.amount - tot;
-    const plCan = take ? (pl ? pl.max : 0) : Infinity;
-    const toPl = Math.max(0, Math.min(rest, plCan));
-    plEl.textContent = (take ? '− ' : '+ ') + euro(toPl);
-    const miss = Math.max(0, rest - toPl);
-    restEl.className = 'msg ' + (rest < 0 ? 'bad' : miss > 0 ? 'warn' : 'ok');
+    restEl.className = 'msg ' + (rest < 0 ? 'bad' : rest > 0 ? 'warn' : 'ok');
     restEl.textContent = rest < 0 ? `C’est ${euro(-rest)} de trop : baisse un montant.`
-      : miss > 0 ? `Encore ${euro(miss)} à trouver${pl ? ` (Plaisirs n’a que ${euro(plCan)})` : ''}.`
-      : rest > 0 ? `Les ${euro(rest)} pas répartis ${take ? 'sont pris sur' : 'vont dans'} « Plaisirs ».` : 'Tout est réparti.';
-    const segs = others.filter((r) => val[r.key] > 0).map((r) => h('span', { style: `width:${(val[r.key] / o.amount) * 100}%;background:${colOf(r.fam)}`, title: r.label }));
-    if (toPl > 0) segs.push(h('span', { style: `width:${(toPl / o.amount) * 100}%;background:${partColor('loisirs')}`, class: 'pl' }));
-    barEl.replaceChildren(...segs);
+      : rest > 0 ? `Encore ${euro(rest)} à répartir.` : 'Tout est réparti ✓';
+    barEl.replaceChildren(...others.filter((r) => val[r.key] > 0).map((r) => h('span', { style: `width:${(val[r.key] / o.amount) * 100}%;background:${colOf(r.fam)}`, title: r.label })));
   };
   const row = (r) => {
     const inp = h('input', { class: 'mvin', inputmode: 'decimal', placeholder: '0', value: val[r.key] ? String(val[r.key] / 100).replace('.', ',') : '', 'aria-label': `Montant pour ${r.label}` });
@@ -1583,17 +1574,15 @@ S.redistribuer = ({ k }) => {
     h('section', { class: 'card mvhead' },
       h('div', { class: 'between' }, h('span', { class: 'muted' }, take ? (o.scope === 'month' ? 'À prendre ce mois-ci' : 'À prendre chaque mois') : (o.scope === 'month' ? 'À remettre ce mois-ci' : 'À remettre chaque mois')), h('span', { class: 'big' }, euro(o.amount))),
       barEl, restEl),
-    pl ? h('section', { class: 'card' }, h('div', { class: 'mvrow' }, h('span', { class: 'mvname' }, h('span', null, 'Plaisirs'), h('span', { class: 'sub' }, take ? `le reste du salaire · ${euro(pl.cur)} ce mois-ci` : 'le reste du salaire : ce qui n’est mis nulle part va ici')), plEl)) : null,
     groups.map((f) => h('section', { class: 'card' },
       h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${colOf(f)}` }), famName(f)),
       others.filter((r) => r.fam === f).map(row))),
-    !others.length && !pl ? h('p', { class: 'muted' }, 'Rien où le prendre pour l’instant.') : null,
+    !others.length ? h('p', { class: 'muted' }, 'Rien où le prendre pour l’instant.') : null,
     h('button', { onclick: async () => {
       const tot = sumVal();
       if (tot > o.amount) return toast('C’est trop : baisse un montant.');
       const picks = others.filter((r) => val[r.key] > 0).map((r) => ({ key: r.key, cents: val[r.key] }));
-      const rest = o.amount - tot;
-      if (rest > 0 && pl) picks.push({ key: 'cat:plaisirs', cents: take ? Math.min(rest, pl.max) : rest });
+      if (!take && tot < o.amount) return toast(`Encore ${euro(o.amount - tot)} à répartir : choisis où les mettre.`);
       const placed = picks.reduce((t, p) => t + p.cents, 0);
       if (take && placed < o.amount && !(await ask(placed ? `Seulement ${euro(placed)} sur ${euro(o.amount)}` : 'Rien n’est choisi', `Il manquera ${euro(o.amount - placed)} : ce qui est prévu dépassera ton salaire${o.scope === 'month' ? ' ce mois-ci' : ''}. Continuer quand même ?`, [{ label: 'Choisir encore', value: false }, { label: 'Continuer quand même', value: true, kind: 'secondary' }]))) return;
       await o.apply(picks);
@@ -1609,14 +1598,14 @@ S.redistribuer = ({ k }) => {
  * Changer le budget d'une ligne (sous-catégorie 'cat:id' ou projet 'env:id'), pour ce mois-ci ou par défaut :
  * la différence est prise ailleurs (ou remise ailleurs), là où on le dit.
  */
-function changeLine(key, label, scope, cur, next) {
+function changeLine(key, label, scope, cur, next, { fromShown = false } = {}) {
   const d = next - cur;
   if (!d) return;
   redistribute({
     dir: d > 0 ? 'take' : 'give', scope, amount: Math.abs(d), exclude: [key],
     title: d > 0 ? `${label} : ${euro(d)} de plus` : `${label} : ${euro(-d)} de moins`,
     text: (d > 0 ? 'D’où prendre cet argent' : 'Où remettre cet argent') + (scope === 'month' ? ', pour ce mois-ci seulement ?' : ', chaque mois ?') + ' Tu peux le répartir en plusieurs parts.',
-    apply: (picks) => { M.applyMoves(ST, thisMonth(), scope, d > 0 ? 'take' : 'give', picks); M.shiftLine(ST, thisMonth(), scope, key, d); },
+    apply: (picks) => { M.applyMoves(ST, thisMonth(), scope, d > 0 ? 'take' : 'give', picks); if (fromShown) M.setLine(ST, thisMonth(), scope, key, next); else M.shiftLine(ST, thisMonth(), scope, key, d); },
     done: `${label} : ${euro(next)}${scope === 'month' ? ' ce mois-ci' : ' par mois'}.`,
   });
 }
@@ -1681,12 +1670,8 @@ async function applySalary(v) {
   await saveState();
   if (!old || !ST.profile.onboarded) return render(true);
   const d = v - old;
-  if (d > 0) redistribute({ dir: 'give', scope: 'default', amount: d, title: `${euro(d)} de plus chaque mois`, text: 'Où mettre cet argent ? Ce que tu ne places pas va dans « Plaisirs ».', apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'give', picks), done: 'Salaire mis à jour.' });
-  else {
-    const mp = M.monthPlan(ST, thisMonth());
-    if (mp.deficit > 0) redistribute({ dir: 'take', scope: 'default', amount: Math.min(-d, mp.deficit), title: `${euro(-d)} de moins chaque mois`, text: `« Plaisirs » ne suffit plus : il manque ${euro(mp.deficit)}. D’où les prendre, chaque mois ?`, apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'take', picks), done: 'Salaire mis à jour.' });
-    else { toast(`Salaire mis à jour : « Plaisirs » baisse de ${euro(-d)}.`); render(true); }
-  }
+  if (d > 0) redistribute({ dir: 'give', scope: 'default', amount: d, title: `${euro(d)} de plus chaque mois`, text: 'Où mettre cet argent, chaque mois ? Répartis-le en une ou plusieurs parts.', apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'give', picks), done: 'Salaire mis à jour.' });
+  else redistribute({ dir: 'take', scope: 'default', amount: -d, title: `${euro(-d)} de moins chaque mois`, text: 'D’où prendre cet argent, chaque mois ? Répartis-le en une ou plusieurs parts.', apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'take', picks), done: 'Salaire mis à jour.' });
 }
 S.repartition = () => {
   const ym = thisMonth();
@@ -1915,7 +1900,7 @@ S.epargne = () => {
 };
 /**
  * Objectif ou date d'un projet changés : le montant par mois des mois restants est recalculé. S'il monte,
- * la différence est prise sur les loisirs (Plaisirs d'abord, c'est la règle de l'arbre) ou là où on le dit.
+ * la différence est prise (ou remise) là où on le dit.
  */
 async function changeGoal(e, patch) {
   const ym = thisMonth();
@@ -1927,7 +1912,7 @@ async function changeGoal(e, patch) {
   if (!diff) { toast('C’est noté.'); return render(true); }
   redistribute({ dir: diff > 0 ? 'take' : 'give', scope: 'default', amount: Math.abs(diff), exclude: ['env:' + e.id],
     title: `${e.name} : ${euro(after)} par mois au lieu de ${euro(before)}`,
-    text: diff > 0 ? `D’où prendre les ${euro(diff)} de plus chaque mois${e.end ? ` jusqu’en ${M.monthName(e.end, true)}` : ''} ? Répartis-les en une ou plusieurs parts.` : `Où remettre les ${euro(-diff)} libérés chaque mois ? Ce que tu ne places pas va dans « Plaisirs ».`,
+    text: diff > 0 ? `D’où prendre les ${euro(diff)} de plus chaque mois${e.end ? ` jusqu’en ${M.monthName(e.end, true)}` : ''} ? Répartis-les en une ou plusieurs parts.` : `Où remettre les ${euro(-diff)} libérés chaque mois ? Répartis-les en une ou plusieurs parts.`,
     apply: (picks) => M.applyMoves(ST, ym, 'default', diff > 0 ? 'take' : 'give', picks), done: `${e.name} : ${euro(after)} par mois.` });
 }
 async function askEnd(e) {
@@ -1977,7 +1962,7 @@ S.env = ({ id }) => {
       monthly && !(ST.months[ym] || {}).saved ? h('ul', { class: 'list' }, item('Ce mois-ci seulement', 'mettre plus ou moins ce mois-ci, sans changer l’objectif', euro((M.monthPlan(ST, ym).projects.find((p) => p.id === e.id) || { cents: 0 }).cents), async () => {
         const cur = (M.monthPlan(ST, ym).projects.find((p) => p.id === e.id) || { cents: 0 }).cents;
         const v = await askAmount(`${e.name} : ce mois-ci`, 'Combien mettre de côté ce mois-ci ? Tu choisis ensuite d’où prendre (ou où remettre) la différence.', (cur / 100).toLocaleString('fr-FR'), { zero: true });
-        if (typeof v === 'number') changeLine('env:' + e.id, e.name, 'month', cur, v);
+        if (typeof v === 'number') changeLine('env:' + e.id, e.name, 'month', cur, v, { fromShown: true });
       })) : null,
       h('p', { class: 'msg ' + (monthly ? 'ok' : '') }, e.end && target ? (monthly ? `${euro(monthly)} par mois pendant ${plural(M.monthsBetween(ym, e.end) + 1, 'mois', 'mois')} : c’est ce qui apparaît dans l’arbre, branche Épargne.` : 'Objectif atteint 🎉') : monthly ? `${euro(monthly)} par mois, dans l’arbre.` : 'Fixe un montant et une date : l’app calcule combien mettre de côté chaque mois.')),
     accountLine('env:' + e.id, e.name),
@@ -2172,7 +2157,7 @@ S.projetNew = () => {
       ST.envelopes.push(e);
       await saveState(); back();
       const m = M.potMonthly(ST, e, thisMonth());
-      if (m > 0) redistribute({ dir: 'take', scope: 'default', amount: m, exclude: ['env:' + e.id], title: `${e.name} : ${euro(m)} par mois`, text: `D’où prendre ces ${euro(m)} chaque mois jusqu’en ${M.monthName(e.end, true)} ? Répartis-les en une ou plusieurs parts : ce que tu ne places pas est pris sur « Plaisirs ».`, apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'take', picks), done: 'Projet ajouté : il apparaît dans l’arbre.' });
+      if (m > 0) redistribute({ dir: 'take', scope: 'default', amount: m, exclude: ['env:' + e.id], title: `${e.name} : ${euro(m)} par mois`, text: `D’où prendre ces ${euro(m)} chaque mois jusqu’en ${M.monthName(e.end, true)} ? Répartis-les en une ou plusieurs parts.`, apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'take', picks), done: 'Projet ajouté : il apparaît dans l’arbre.' });
       else toast('Projet ajouté.');
     } }, 'Créer'),
   ];

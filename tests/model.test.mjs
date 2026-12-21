@@ -540,3 +540,32 @@ test('catégories ajoutées : une nouvelle catégorie a sa branche dans l’arbr
   assert.equal(after.alloc.plaisirs, before.alloc.plaisirs - 3000);
   assert.equal(M.moneyTree(s, [], '2026-12').parts.reduce((x, p) => x + p.cents, 0), s.profile.salary);
 });
+
+test('changer un budget repart du montant affiché : pas de décalage qui traîne', () => {
+  const s = st0();
+  const X = M.catById(s, 'shopping'), Y = M.catById(s, 'sorties'), Z = M.catById(s, 'restos');
+  X.quota = 10000; Y.quota = 5000; Z.quota = 8000;
+  const ym = '2026-12';
+  const q = (c) => M.quotaOf(s, c, ym);
+  // X : 100 → 120 ce mois-ci, en prenant 20 sur Y (50 → 30)
+  M.applyMoves(s, ym, 'month', 'take', [{ key: 'cat:sorties', cents: 2000 }]);
+  M.setLine(s, ym, 'month', 'cat:shopping', 12000);
+  assert.equal(q(X), 12000); assert.equal(q(Y), 3000);
+  // Y affiché 30 → 70 (pour tous les mois) : 40 € à trouver, pris sur Z
+  M.applyMoves(s, ym, 'default', 'take', [{ key: 'cat:restos', cents: 4000 }]);
+  M.setLine(s, ym, 'default', 'cat:sorties', 7000);
+  assert.equal(q(Y), 7000); // et pas 50
+  assert.equal(q(Z), 4000);
+  assert.equal(q(X), 12000);
+  assert.equal(M.quotaOf(s, Y, '2027-01'), 7000);
+  // la même chose ce mois-ci seulement
+  const s2 = st0();
+  const Y2 = M.catById(s2, 'sorties'); Y2.quota = 5000; M.catById(s2, 'restos').quota = 8000;
+  M.applyMoves(s2, ym, 'month', 'take', [{ key: 'cat:sorties', cents: 2000 }]);
+  M.applyMoves(s2, ym, 'month', 'take', [{ key: 'cat:restos', cents: 4000 }]);
+  M.setLine(s2, ym, 'month', 'cat:sorties', 7000);
+  assert.equal(M.quotaOf(s2, Y2, ym), 7000);
+  assert.equal(M.quotaOf(s2, Y2, '2027-01'), 5000);
+  // « Plaisirs » n'est plus proposé pour prendre ou remettre
+  assert.ok(!M.moveSources(s, [], ym, { dir: 'give' }).some((r) => r.key === 'cat:plaisirs'));
+});

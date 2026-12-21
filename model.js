@@ -331,7 +331,6 @@ export function moveSources(st, ops, ym, { scope = 'month', dir = 'take', exclud
   const sum = scope === 'month' ? monthSummary(st, ops, ym, today) : null;
   const out = [];
   const famIdx = (id) => families(st).findIndex((f) => f.id === id);
-  if (!exclude.includes('cat:plaisirs') && catById(st, 'plaisirs')) out.push({ key: 'cat:plaisirs', type: 'plaisirs', id: 'plaisirs', label: 'Plaisirs (le reste)', fam: 'loisirs', cur: mp.alloc.plaisirs || 0, max: dir === 'take' ? Math.max(0, (mp.alloc.plaisirs || 0) - (sum ? (sum.cats.find((c) => c.id === 'plaisirs') || {}).spent || 0 : 0)) : Infinity });
   const cats = st.cats.filter((c) => isSpendCat(c) && c.id !== 'plaisirs' && !exclude.includes('cat:' + c.id)).sort((x, y) => famIdx(x.fam) - famIdx(y.fam));
   for (const c of cats) {
     const cur = scope === 'month' ? quotaOf(st, c, ym) - smoothQuota(st, c.id, ym) : c.quota || 0;
@@ -390,6 +389,27 @@ export function applyMoves(st, ym, scope, dir, picks) {
     }
   }
   return total;
+}
+/**
+ * Met une ligne (sous-catégorie ou projet à montant fixe) à `next`, en partant du montant affiché ce mois-ci.
+ * scope 'month' : ce mois-ci seulement. scope 'default' : le montant par défaut devient `next` et ce mois-ci
+ * aussi (le changement du mois sur cette ligne est effacé : pas de décalage qui traîne).
+ */
+export function setLine(st, ym, scope, key, next) {
+  const [type, id] = key.split(':');
+  const mo = st.months[ym] = st.months[ym] || {};
+  if (type === 'cat') {
+    const c = catById(st, id);
+    if (!c) return;
+    if (scope === 'default') { c.quota = Math.max(0, next); if (mo.adjust) delete mo.adjust[id]; }
+    else { mo.adjust = mo.adjust || {}; mo.adjust[id] = next - (c.quota || 0); }
+  } else if (type === 'env') {
+    const e = env(st, id);
+    if (!e) return;
+    const base = potMonthly(st, e, ym);
+    if (scope === 'default' && !(e.end && e.target)) { e.monthly = Math.max(0, next); if (mo.saveAdj) delete mo.saveAdj[id]; }
+    else { mo.saveAdj = mo.saveAdj || {}; mo.saveAdj[id] = next - base; }
+  }
 }
 /** Change le budget d'une ligne (sous-catégorie ou projet) de delta, pour ce mois ou par défaut. */
 export function shiftLine(st, ym, scope, key, delta) {
