@@ -1068,7 +1068,7 @@ export function moneyTree(st, ops, ym) {
     { id: 'oblig', label: (famById(st, 'oblig') || { name: 'Obligatoire' }).name, children: catsOf('oblig') },
     { id: 'epargne', label: 'Épargne', children: savingKids },
     ...fams.filter((f) => f.id !== 'oblig').map((f) => ({ id: f.id, label: f.name, color: f.color, children: catsOf(f.id) })),
-  ].map((p) => ({ ...p, cents: p.children.reduce((s, c) => s + c.cents, 0) })).filter((p) => p.cents > 0);
+  ].map((p) => ({ ...p, children: [...p.children].sort((x, y) => y.cents - x.cents), cents: p.children.reduce((s, c) => s + c.cents, 0) })).filter((p) => p.cents > 0);
   const used = parts.reduce((s, p) => s + p.cents, 0);
   return { salary: salary + mp.extra, base: salary, extra: mp.extra, total: Math.max(salary + mp.extra, used), parts, deficit: salary ? mp.deficit : 0 };
 }

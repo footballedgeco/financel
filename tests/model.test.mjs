@@ -615,3 +615,9 @@ test('préparer un mois à venir : le changement ne touche que ce mois-là', () 
   assert.equal(M.quotaOf(s, C, '2027-02'), 25000);
   assert.equal(M.monthPlan(s, jan).alloc.plaisirs, M.monthPlan(s, now).alloc.plaisirs);
 });
+
+test('arbre : dans chaque catégorie, les sous-catégories vont de la plus grosse à la plus petite', () => {
+  const s = st0();
+  s.profile.salary = 250000;
+  for (const p of M.moneyTree(s, [], '2026-12').parts) for (let i = 1; i < p.children.length; i++) assert.ok(p.children[i - 1].cents >= p.children[i].cents, p.id);
+});
