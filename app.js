@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -1301,6 +1301,7 @@ S.budget = () => {
     sum.annualPaid ? h('p', { class: 'small' }, `Dépenses annuelles payées ce mois-ci : ${euro(sum.annualPaid)}, dont ${euro(sum.annualOverflow)} hors cagnotte.`) : null,
     sum.freeQuota === 0 ? h('section', { class: 'card' }, h('p', null, 'Aucun montant prévu pour l’instant.'), h('button', { onclick: () => go('repartition') }, 'Régler ma répartition par défaut')) : null,
     sum.fams.map((f) => famCard(f.id, f.list, f.tot, ym, isNow, statusTxt)),
+    h('button', { class: 'secondary', onclick: () => go('famEdit', {}) }, '+ Nouvelle catégorie'),
     sum.pending ? h('button', { class: 'secondary', onclick: () => go('classer') }, `À classer : ${euro(sum.pending, true)}`) : null,
     isNow ? M.raisedBack(ST, OPS, ym, today()).map((x) => h('section', { class: 'todo' },
       h('p', { class: 't' }, `${x.name} : ${euro(x.cents)} ajoutés pour un dépassement ne servent plus. Revenir à ${euro(x.back)} ?`),
@@ -1421,6 +1422,7 @@ S.cat = ({ id, ym = thisMonth() }) => {
 S.cats = () => [
   backBar(prevLabel()),
   ...title('Mes catégories', 'Tes grandes catégories et leurs sous-catégories. Ajoute, renomme, déplace ou supprime ce que tu veux : le budget, l’arbre et les cases pour classer suivent.'),
+  h('button', { onclick: () => go('famEdit', {}) }, '+ Nouvelle catégorie'),
   M.families(ST).map((f) => h('section', { class: 'card' },
     h('div', { class: 'between' }, h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor(f.id)}` }), f.name),
       h('button', { class: 'link', onclick: () => go('famEdit', { id: f.id }) }, 'Modifier')),
@@ -1431,7 +1433,7 @@ S.cats = () => [
     h('h3', { class: 'famname' }, h('span', { class: 'sw', style: `background:${partColor('epargne')}` }), C.EPARGNE.name), h('p', { class: 'small' }, C.EPARGNE.help),
     h('ul', { class: 'list' }, ST.envelopes.map((e) => item(e.name, envKindTxt(e), euro(e.saved || 0), () => go('env', { id: e.id })))),
     h('button', { class: 'link', onclick: () => go('projetNew') }, '+ Nouveau projet d’épargne')),
-  h('button', { onclick: () => go('famEdit', {}) }, '+ Nouvelle catégorie'),
+  h('button', { class: 'secondary', onclick: () => go('famEdit', {}) }, '+ Nouvelle catégorie'),
 ];
 /** Créer ou modifier une grande catégorie (Obligatoire, Loisirs, ou une catégorie ajoutée). */
 S.famEdit = ({ id }) => {
@@ -1717,7 +1719,8 @@ S.repartition = () => {
       h('button', { class: 'link', onclick: () => go('projetNew') }, '+ Nouveau projet d’épargne')),
     fams.filter((f) => f.id !== 'oblig').map((f, i) => famSec(f, i + 3)),
     mp.deficit ? h('section', { class: 'todo' }, h('p', { class: 't' }, `Il manque ${euro(mp.deficit)} chaque mois : ce qui est prévu dépasse ton salaire.`), h('button', { class: 'strong inline', onclick: () => redistribute({ dir: 'take', scope: 'default', amount: mp.deficit, title: `Il manque ${euro(mp.deficit)} chaque mois`, apply: (picks) => M.applyMoves(ST, ym, 'default', 'take', picks) }) }, 'Où le prendre ?')) : null,
-    h('button', { class: 'secondary', onclick: () => go('cats') }, 'Gérer mes catégories'),
+    h('button', { class: 'secondary', onclick: () => go('famEdit', {}) }, '+ Nouvelle catégorie'),
+    h('button', { class: 'link', onclick: () => go('cats') }, 'Gérer mes catégories'),
   ];
 };
 
