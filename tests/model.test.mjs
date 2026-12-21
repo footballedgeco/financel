@@ -569,3 +569,30 @@ test('changer un budget repart du montant affiché : pas de décalage qui traîn
   // « Plaisirs » n'est plus proposé pour prendre ou remettre
   assert.ok(!M.moveSources(s, [], ym, { dir: 'give' }).some((r) => r.key === 'cat:plaisirs'));
 });
+
+test('projet à montant fixe, « ce mois-ci je mets plus » financé par une rentrée d’argent en plus', () => {
+  const s = st0();
+  s.profile.salary = 200000;
+  const ym = '2026-12';
+  const e = { id: 'e-moto', kind: 'pot', name: 'Moto', monthly: 5000, saved: 0 };
+  s.envelopes.push(e);
+  assert.equal(M.potMonthly(s, e, ym), 5000);
+  const before = M.monthPlan(s, ym);
+  // une prime de 300 € reçue ce mois-ci : proposée comme source, avec ce qui n'est pas encore placé
+  const ops = [{ id: 'p', date: '2026-12-10', cents: 30000, sens: 'in', kind: 'revenu', income: 'virement' }, { id: 's', date: '2026-12-01', cents: 200000, sens: 'in', kind: 'revenu', income: 'salaire' }];
+  const inc = M.moveSources(s, ops, ym, { scope: 'month', dir: 'take', exclude: ['env:e-moto'] }).find((r) => r.type === 'income');
+  assert.ok(inc); assert.equal(inc.cur, 30000);
+  // Moto : 50 → 250 ce mois-ci, les 200 € pris sur la prime
+  M.applyMoves(s, ym, 'month', 'take', [{ key: 'income:extra', cents: 20000 }]);
+  M.setLine(s, ym, 'month', 'env:e-moto', 25000);
+  const after = M.monthPlan(s, ym);
+  assert.equal(after.projects.find((p) => p.id === 'e-moto').cents, 25000);
+  assert.equal(after.extra, 20000);
+  assert.equal(after.alloc.plaisirs, before.alloc.plaisirs); // rien pris ailleurs
+  assert.equal(M.freeIncome(s, ops, ym), 10000);
+  assert.equal(M.moneyTree(s, ops, ym).salary, 220000);
+  // le mois prochain : retour aux 50 €
+  assert.equal(M.monthPlan(s, '2027-01').projects.find((p) => p.id === 'e-moto').cents, 5000);
+  // pas de source « rentrée » quand on fixe un montant par défaut
+  assert.ok(!M.moveSources(s, ops, ym, { scope: 'default', dir: 'take' }).some((r) => r.type === 'income'));
+});

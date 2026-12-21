@@ -353,10 +353,19 @@ export function moveSources(st, ops, ym, { scope = 'month', dir = 'take', exclud
       out.push({ key: 'env:' + e.id, type: 'env', id: e.id, label: e.name, fam: 'epargne', cur: e.monthly || 0, max: dir === 'take' ? e.monthly || 0 : Infinity });
     }
   }
+  if (scope === 'month' && dir === 'take') {
+    // de l'argent en plus ce mois-ci (prime, remboursement, cadeau…) : il peut financer ce qui est demandé
+    out.unshift({ key: 'income:extra', type: 'income', id: 'extra', label: 'Une rentrée d’argent en plus', fam: 'income', cur: freeIncome(st, ops, ym), max: Infinity });
+  }
   if (withSaved && scope === 'month' && dir === 'take') {
     for (const e of st.envelopes) if ((e.saved || 0) > 0) out.push({ key: 'saved:' + e.id, type: 'saved', id: e.id, label: `Déjà de côté : ${e.name}`, fam: 'saved', cur: e.saved, max: e.saved });
   }
   return out;
+}
+/** Les entrées d'argent du mois autres que le salaire, pas encore placées dans le budget (mo.extraIn). */
+export function freeIncome(st, ops, ym) {
+  const got = live(ops || []).filter((o) => isIncome(o) && o.date.startsWith(ym) && o.income !== 'salaire').reduce((t, o) => t + o.cents, 0);
+  return Math.max(0, got - ((st.months[ym] || {}).extraIn || 0));
 }
 /**
  * Applique une redistribution. picks : [{key, cents}] (cents > 0). dir 'take' : on retire de ces lignes ;
@@ -380,6 +389,8 @@ export function applyMoves(st, ym, scope, dir, picks) {
       if (!e) continue;
       if (scope === 'default') e.monthly = Math.max(0, (e.monthly || 0) + sign * p.cents);
       else { mo.saveAdj = mo.saveAdj || {}; mo.saveAdj[id] = (mo.saveAdj[id] || 0) + sign * p.cents; }
+    } else if (type === 'income' && dir === 'take') {
+      mo.extraIn = (mo.extraIn || 0) + p.cents;
     } else if (type === 'saved' && dir === 'take') {
       const e = env(st, id);
       if (!e) continue;
@@ -929,11 +940,12 @@ export function monthPlan(st, ym) {
   for (let i = projects.length - 1; i >= 0 && cut > 0; i--) { const c = Math.min(cut, projects[i].cents); projects[i].cents -= c; cut -= c; }
   const savings = projects.reduce((t, p) => t + p.cents, 0);
   const spendTotal = Object.values(catAmt).reduce((t, x) => t + x, 0);
-  const rest = salary + (mo.cover || 0) - spendTotal - savings;
+  const extra = mo.extraIn || 0;
+  const rest = salary + extra + (mo.cover || 0) - spendTotal - savings;
   const alloc = { ...catAmt, plaisirs: Math.max(0, rest) };
   const others = families(st).filter((f) => f.id !== 'oblig').map((f) => ({ id: f.id, cents: (famTot[f.id] || 0) + (f.id === 'loisirs' ? alloc.plaisirs : 0) }));
   const loisirs = (famTot.loisirs || 0) + alloc.plaisirs;
-  return { salary, oblig, obligBase, smooth, annual: ann, annualTotal, annualDueNow: ann.dueNowMissing, annByCat, projects: projects.filter((p) => p.cents > 0), savings, loisirs, others, famTot, alloc, catAmt, deficit: Math.max(0, -rest), cover: mo.cover || 0 };
+  return { salary, oblig, obligBase, smooth, annual: ann, annualTotal, annualDueNow: ann.dueNowMissing, annByCat, projects: projects.filter((p) => p.cents > 0), savings, loisirs, others, famTot, alloc, catAmt, deficit: Math.max(0, -rest), cover: mo.cover || 0, extra };
 }
 /** Résumé pour les alertes : il manque de l'argent ce mois-ci ? */
 export function budgetBalance(st, ym) {
@@ -1058,7 +1070,7 @@ export function moneyTree(st, ops, ym) {
     ...fams.filter((f) => f.id !== 'oblig').map((f) => ({ id: f.id, label: f.name, color: f.color, children: catsOf(f.id) })),
   ].map((p) => ({ ...p, cents: p.children.reduce((s, c) => s + c.cents, 0) })).filter((p) => p.cents > 0);
   const used = parts.reduce((s, p) => s + p.cents, 0);
-  return { salary, total: Math.max(salary, used), parts, deficit: salary ? mp.deficit : 0 };
+  return { salary: salary + mp.extra, base: salary, extra: mp.extra, total: Math.max(salary + mp.extra, used), parts, deficit: salary ? mp.deficit : 0 };
 }
 
 // ---------- tableau de bord de l'accueil ----------
