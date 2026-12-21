@@ -639,3 +639,228 @@ test('format 11 : « Plaisirs » garde ce qu’elle recevait, puis se change et 
   assert.ok(!again.cats.some((c) => c.id === 'plaisirs'));
   assert.equal(M.monthPlan(again, '2026-12').free, before);
 });
+
+test('mois à venir : projection comme si chaque mois se passait comme prévu', () => {
+  const s = st0();
+  s.profile.salary = 200000;
+  s.envelopes.push({ id: 'v', kind: 'pot', name: 'Japon', target: 120000, end: '2027-11', saved: 0 });
+  s.annuals = [{ id: 'ass', name: 'Assurance', cents: 60000, due: '2027-03', repeat: 'annuel', saved: 0, active: true, cat: 'factures' }];
+  M.catById(s, 'plaisirs').quota += M.monthPlan(s, '2026-12').free;
+  try {
+    M.setBaseMonth('2026-12');
+    const dec = M.monthPlan(s, '2026-12');
+    for (const ym of ['2027-01', '2027-02']) {
+      const p = M.monthPlan(s, ym);
+      assert.equal(p.deficit, 0, ym); // sans projection : 110 € puis 420 € « manquants »
+      assert.equal(p.savings, dec.savings, ym);
+      assert.equal(p.annualTotal, dec.annualTotal, ym);
+    }
+    // l'assurance est payée en mars : ce qu'on mettait de côté pour elle se libère
+    assert.equal(M.monthPlan(s, '2027-04').annualTotal, 5000 + 500);
+    assert.ok(M.monthPlan(s, '2027-04').free > 0);
+    // le vrai état n'est pas touché
+    assert.equal(s.envelopes.find((e) => e.id === 'v').saved, 0);
+    assert.equal(s.annuals[0].saved, 0);
+  } finally { M.setBaseMonth(null); }
+});
+
+// ===================== épargne : scénarios d'usage =====================
+const goalSt = () => {
+  const s = st0(); s.profile.salary = 200000;
+  s.envelopes.push({ id: 'jp', kind: 'pot', name: 'Japon', target: 120000, end: '2027-11', saved: 0 });
+  return s;
+};
+const virer = (s, ym) => { // « C'est fait, j'ai fait les virements »
+  const plan = M.savingsPlan(s, [], ym);
+  for (const p of plan.parts) { if (p.annual) { const a = s.annuals.find((x) => x.id === p.annual); a.saved = (a.saved || 0) + p.cents; } else M.env(s, p.id).saved += p.cents; }
+  s.months[ym] = { ...(s.months[ym] || {}), saved: true, savedTotal: plan.total, savedParts: plan.parts };
+  return plan;
+};
+
+test('épargne : objectif + date, 12 mois de virements → objectif atteint pile à la date', () => {
+  const s = goalSt();
+  let ym = '2026-12';
+  const seen = [];
+  for (let i = 0; i < 12; i++) { seen.push(M.potMonthly(s, M.env(s, 'jp'), ym)); virer(s, ym); ym = M.addMonths(ym, 1); }
+  assert.deepEqual([...new Set(seen)], [10000]); // 1 200 € sur 12 mois : 100 € chaque mois, jamais plus
+  assert.equal(M.env(s, 'jp').saved, 120000);
+  assert.equal(M.potMonthly(s, M.env(s, 'jp'), '2027-12'), 0); // atteint : plus rien demandé
+  assert.equal(M.goalLate(M.env(s, 'jp'), '2027-12'), 0);
+});
+
+test('épargne : un mois sauté se rattrape sur les mois restants, sans à-coup', () => {
+  const s = goalSt();
+  virer(s, '2026-12'); // 100
+  // janvier oublié
+  const feb = M.potMonthly(s, M.env(s, 'jp'), '2027-02');
+  assert.equal(feb, 11000); // 1 100 restants sur 10 mois
+  virer(s, '2027-02');
+  assert.equal(M.potMonthly(s, M.env(s, 'jp'), '2027-03'), 11000); // stable ensuite
+});
+
+test('épargne : après les virements du mois, un ajout ne change que les mois suivants', () => {
+  const s = goalSt();
+  const ym = '2026-12';
+  virer(s, ym);
+  const before = M.monthPlan(s, ym);
+  M.env(s, 'jp').saved += 22000; // 220 € ajoutés en plus
+  const after = M.monthPlan(s, ym);
+  assert.equal(after.projects.find((p) => p.id === 'jp').cents, 10000); // décembre garde ses 100 €
+  assert.equal(after.free, before.free);
+  assert.equal(M.potMonthly(s, M.env(s, 'jp'), '2027-01'), 8000); // (1200−320) ÷ 11
+});
+
+test('épargne : payer avec l’épargne d’un projet daté ne fait pas remonter le montant par mois', () => {
+  const s = goalSt();
+  for (const ym of ['2026-12', '2027-01', '2027-02']) virer(s, ym); // 300 €
+  const e = M.env(s, 'jp');
+  const per = M.potMonthly(s, e, '2027-03');
+  const op = { id: 'billet', date: '2027-03-02', cents: 25000, sens: 'out' };
+  M.payFromEnvelope(e, op, s);
+  assert.equal(e.saved, 5000);
+  assert.equal(e.target, 120000); // l'objectif choisi ne change pas
+  assert.equal(e.spent, 25000); // ce qui est dépensé pour le projet compte comme atteint
+  assert.equal(M.potMonthly(s, e, '2027-03'), per); // toujours 100 €
+  // annulé : tout revient
+  M.unpayFromEnvelope(e, op, s);
+  assert.equal(e.saved, 30000); assert.equal(e.target, 120000); assert.equal(e.spent, 0);
+  // le coussin, lui, garde son objectif : il se reconstitue
+  const c = M.env(s, 'coussin'); c.saved = 50000; c.target = 300000;
+  M.payFromEnvelope(c, { id: 'x', date: '2027-03-03', cents: 20000, sens: 'out' }, s);
+  assert.equal(c.target, 300000); assert.equal(c.saved, 30000);
+});
+
+test('épargne : payer plus que ce qui est de côté ne rend que ce qui avait été pris', () => {
+  const s = goalSt();
+  const e = M.env(s, 'imprevus'); e.saved = 4000;
+  const op = { id: 'o', date: '2026-12-10', cents: 10000, sens: 'out' };
+  M.payFromEnvelope(e, op, s);
+  assert.equal(e.saved, 0);
+  M.unpayFromEnvelope(e, op, s);
+  assert.equal(e.saved, 4000); // et pas 100 €
+});
+
+test('épargne : date passée sans atteindre l’objectif → signalé, plus rien demandé', () => {
+  const s = goalSt();
+  const e = M.env(s, 'jp'); e.end = '2027-01'; e.saved = 50000;
+  assert.equal(M.goalLate(e, '2027-01'), 0); // encore le mois de fin
+  assert.equal(M.goalLate(e, '2027-02'), 70000);
+  assert.equal(M.potMonthly(s, e, '2027-02'), 0);
+  assert.equal(M.goalLate({ ...e, saved: 120000 }, '2027-02'), 0);
+});
+
+test('épargne : montant fixe avec plafond → s’arrête pile au plafond', () => {
+  const s = goalSt();
+  s.envelopes.push({ id: 'moto', kind: 'pot', name: 'Moto', monthly: 15000, target: 40000, saved: 0 });
+  let ym = '2026-12';
+  const got = [];
+  for (let i = 0; i < 4; i++) { got.push(M.potMonthly(s, M.env(s, 'moto'), ym)); virer(s, ym); ym = M.addMonths(ym, 1); }
+  assert.deepEqual(got, [15000, 15000, 10000, 0]);
+  assert.equal(M.env(s, 'moto').saved, 40000);
+});
+
+test('épargne : passer d’un mode à l’autre garde ce qui est de côté', () => {
+  const s = goalSt();
+  const e = M.env(s, 'jp'); e.saved = 30000;
+  // objectif + date → montant fixe 80 €
+  Object.assign(e, { end: undefined, monthly: 8000 });
+  assert.equal(M.potMonthly(s, e, '2026-12'), 8000);
+  assert.equal(e.saved, 30000);
+  // et retour à objectif + date : recalculé depuis ce qui est déjà là
+  Object.assign(e, { end: '2027-05', monthly: 0 });
+  assert.equal(M.potMonthly(s, e, '2026-12'), 15000); // 900 ÷ 6
+});
+
+test('épargne : « ce mois-ci je mets plus » puis le mois suivant revient (montant fixe) ou baisse (objectif)', () => {
+  const s = goalSt();
+  s.envelopes.push({ id: 'moto', kind: 'pot', name: 'Moto', monthly: 5000, saved: 0 });
+  M.applyMoves(s, '2026-12', 'month', 'take', [{ key: 'cat:shopping', cents: 5000 }, { key: 'income:extra', cents: 10000 }]);
+  M.setLine(s, '2026-12', 'month', 'env:jp', 25000);
+  assert.equal(M.monthPlan(s, '2026-12').projects.find((p) => p.id === 'jp').cents, 25000);
+  virer(s, '2026-12');
+  assert.equal(M.env(s, 'jp').saved, 25000);
+  assert.equal(M.potMonthly(s, M.env(s, 'jp'), '2027-01'), 8700); // (1200−250) ÷ 11, arrondi à l'euro au-dessus
+  assert.equal(M.potMonthly(s, M.env(s, 'moto'), '2027-01'), 5000);
+});
+
+test('épargne : le plan du mois et l’arbre disent la même chose', () => {
+  const s = goalSt();
+  s.annuals = [{ id: 'ass', name: 'Assurance', cents: 36000, due: '2027-06', repeat: 'annuel', saved: 0, active: true, cat: 'factures' }];
+  for (const ym of ['2026-12', '2027-01', '2027-02']) {
+    const mp = M.monthPlan(s, ym), sp = M.savingsPlan(s, [], ym), t = M.moneyTree(s, [], ym);
+    const treeSave = t.parts.find((p) => p.id === 'epargne');
+    assert.equal(treeSave.cents, mp.savings, ym);
+    assert.equal(sp.total, mp.savings + mp.annual.total, ym);
+    assert.equal(t.parts.reduce((x, p) => x + p.cents, 0), Math.max(mp.salary, t.total), ym);
+    virer(s, ym);
+  }
+});
+
+test('livrets : virements, retraits, ajustement et soldes restent cohérents', () => {
+  const s = goalSt();
+  const acc = { id: 'la', name: 'Livret A', kind: 'livret', alloc: {}, noted: 0 };
+  s.accounts = [acc];
+  M.placeHolder(s, 'env:jp', 'la');
+  M.placeHolder(s, 'env:coussin', 'la');
+  // le mois : 100 € Japon + le coussin
+  const plan = M.savingsPlan(s, [], '2026-12');
+  for (const p of plan.parts) if (!p.annual) { M.env(s, p.id).saved += p.cents; M.holderMoved(s, 'env:' + p.id, p.cents); }
+  let v = M.accountView(s, acc);
+  assert.equal(v.balance, v.assigned);
+  assert.equal(acc.alloc['env:jp'], 10000);
+  // un retrait de 30 € du Japon
+  const e = M.env(s, 'jp'); e.saved -= 3000; M.holderMoved(s, 'env:jp', -3000);
+  v = M.accountView(s, acc);
+  assert.equal(acc.alloc['env:jp'], 7000); assert.equal(v.status, 'ok');
+  // retirer plus que ce qui est sur le livret : jamais négatif
+  M.holderMoved(s, 'env:jp', -50000);
+  assert.equal(acc.alloc['env:jp'], undefined);
+  assert.ok(acc.noted >= 0);
+  // l'utilisatrice dit qu'il y a 200 € pour le Japon sur ce livret : l'enveloppe suit
+  e.saved = 0;
+  M.allocate(s, acc, 'env:jp', 20000);
+  assert.equal(e.saved, 20000);
+  assert.deepEqual(M.unplacedSavings(s).filter((x) => x.key === 'env:jp'), []);
+});
+
+test('épargne : supprimer un projet ne perd pas d’argent', () => {
+  const s = goalSt();
+  const e = M.env(s, 'jp'); e.saved = 30000;
+  const coussin = M.env(s, 'coussin'); const c0 = coussin.saved || 0;
+  // ce que fait l'écran : l'épargne va au coussin
+  coussin.saved += e.saved;
+  s.envelopes = s.envelopes.filter((x) => x.id !== 'jp');
+  assert.equal(coussin.saved, c0 + 30000);
+  assert.ok(!M.monthPlan(s, '2026-12').projects.some((p) => p.id === 'jp'));
+});
+
+test('mois à venir : après les virements de ce mois, rien n’est compté deux fois', () => {
+  const s = goalSt();
+  try {
+    M.setBaseMonth('2026-12');
+    const jan0 = M.monthPlan(s, '2027-01').projects.find((p) => p.id === 'jp').cents;
+    virer(s, '2026-12');
+    const jan1 = M.monthPlan(s, '2027-01').projects.find((p) => p.id === 'jp').cents;
+    assert.equal(jan0, 10000); assert.equal(jan1, 10000);
+    // un mois très loin, au-delà de la date du projet : plus rien pour lui
+    assert.ok(!M.monthPlan(s, '2027-12').projects.some((p) => p.id === 'jp'));
+  } finally { M.setBaseMonth(null); }
+});
+
+test('épargne : objectif plus bas que ce qui est déjà de côté → rien demandé, pas de montant négatif', () => {
+  const s = goalSt();
+  const e = M.env(s, 'jp'); e.saved = 50000; e.target = 40000;
+  assert.equal(M.potMonthly(s, e, '2026-12'), 0);
+  e.end = undefined; e.monthly = 5000;
+  assert.equal(M.potMonthly(s, e, '2026-12'), 0);
+});
+
+test('épargne : projet qui finit ce mois-ci demande tout ce qui manque, une seule fois', () => {
+  const s = goalSt();
+  const e = M.env(s, 'jp'); e.end = '2026-12'; e.target = 30000; e.saved = 10000;
+  assert.equal(M.potMonthly(s, e, '2026-12'), 20000);
+  virer(s, '2026-12');
+  assert.equal(M.potMonthly(s, e, '2026-12'), 20000); // le mois garde sa valeur après le virement
+  assert.equal(M.potMonthly(s, e, '2027-01'), 0);
+  assert.equal(M.goalLate(e, '2027-01'), 0); // atteint
+});

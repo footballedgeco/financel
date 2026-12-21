@@ -2,5 +2,5 @@
   "name": "financel",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test tests/model.test.mjs" }
+  "scripts": { "test": "node --test tests/model.test.mjs tests/epargne-sim.test.mjs tests/personas.test.mjs" }
 }
