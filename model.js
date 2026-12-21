@@ -355,8 +355,12 @@ export function moveSources(st, ops, ym, { scope = 'month', dir = 'take', exclud
       out.push({ key: 'env:' + e.id, type: 'env', id: e.id, label: e.name, fam: 'epargne', cur: part, max: dir === 'take' ? part : Infinity });
     } else {
       if (e.end && e.target) continue; // calculé tout seul depuis son objectif et sa date
-      if (dir === 'take' && !(e.monthly > 0)) continue;
-      out.push({ key: 'env:' + e.id, type: 'env', id: e.id, label: e.name, fam: 'epargne', cur: e.monthly || 0, max: dir === 'take' ? e.monthly || 0 : Infinity });
+      // ce qu'il reçoit vraiment (un plafond presque atteint le limite) et ce qu'il peut encore recevoir
+      const eff = potMonthly(st, e, ym);
+      const room = e.target ? Math.max(0, e.target - (e.saved || 0)) - eff : Infinity;
+      if (dir === 'take' && !(eff > 0)) continue;
+      if (dir === 'give' && !(room > 0)) continue;
+      out.push({ key: 'env:' + e.id, type: 'env', id: e.id, label: e.name, fam: 'epargne', cur: eff, max: dir === 'take' ? eff : room });
     }
   }
   if (scope === 'month' && dir === 'take') {
@@ -393,7 +397,7 @@ export function applyMoves(st, ym, scope, dir, picks) {
     } else if (type === 'env') {
       const e = env(st, id);
       if (!e) continue;
-      if (scope === 'default') e.monthly = Math.max(0, (e.monthly || 0) + sign * p.cents);
+      if (scope === 'default') e.monthly = Math.max(0, (e.target && e.end ? e.monthly || 0 : potMonthly(st, e, ym)) + sign * p.cents);
       else { mo.saveAdj = mo.saveAdj || {}; mo.saveAdj[id] = (mo.saveAdj[id] || 0) + sign * p.cents; }
     } else if (type === 'income' && dir === 'take') {
       mo.extraIn = (mo.extraIn || 0) + p.cents;
@@ -887,27 +891,29 @@ export function payFromEnvelope(e, op, st = null) {
   e.saved = Math.max(0, before - op.cents);
   const taken = before - e.saved;
   op.fromSaved = taken;
-  // un projet daté (voyage…) : ce qui est dépensé pour lui compte comme atteint. L'objectif baisse d'autant,
-  // sinon le montant par mois remonterait comme si l'argent avait été perdu.
-  if (isGoal(e) && taken > 0) { e.target = Math.max(0, e.target - taken); e.spent = (e.spent || 0) + taken; op.targetCut = taken; }
+  // un projet daté (voyage…) : ce qui est dépensé pour lui compte comme atteint (e.spent), sinon le montant
+  // par mois remonterait comme si l'argent avait été perdu. L'objectif choisi ne change pas.
+  if (isGoal(e) && taken > 0) { e.spent = (e.spent || 0) + taken; op.spentAdd = taken; }
   if (st) holderMoved(st, 'env:' + e.id, e.saved - before);
 }
 export function unpayFromEnvelope(e, op, st = null) {
   if (e) {
     const back = op.fromSaved ?? op.cents;
     e.saved = (e.saved || 0) + back;
-    if (op.targetCut) { e.target = (e.target || 0) + op.targetCut; e.spent = Math.max(0, (e.spent || 0) - op.targetCut); }
+    if (op.spentAdd) e.spent = Math.max(0, (e.spent || 0) - op.spentAdd);
     if (st) holderMoved(st, 'env:' + e.id, back);
   }
-  delete op.kind; delete op.envId; delete op.fromSaved; delete op.targetCut;
+  delete op.kind; delete op.envId; delete op.fromSaved; delete op.spentAdd;
 }
 /** Un projet « objectif + date » (le coussin de sécurité garde son objectif : il se reconstitue). */
 export const isGoal = (e) => !!(e && e.kind !== 'coussin' && e.target && e.end);
 /** La date d'un projet est passée sans que l'objectif soit atteint : ce qui manque. */
 export function goalLate(e, ym) {
   if (!(e && e.target && e.end) || monthsBetween(ym, e.end) >= 0) return 0;
-  return Math.max(0, e.target - (e.saved || 0));
+  return Math.max(0, e.target - progressOf(e));
 }
+/** Où en est un projet : ce qui est de côté, plus (projet daté) ce qui a déjà été dépensé pour lui. */
+export const progressOf = (e) => (e.saved || 0) + (isGoal(e) ? e.spent || 0 : 0);
 export const env = (st, id) => st.envelopes.find((e) => e.id === id);
 export function cushionTarget(st) {
   const oblig = st.cats.filter((c) => c.fam === 'oblig').reduce((s, c) => s + (c.quota || 0), 0);
@@ -921,7 +927,7 @@ export function cushionTarget(st) {
 export function potMonthly(st, e, ym) {
   const mo = st.months[ym] || {};
   const thisMonth = mo.saved ? ((mo.savedParts || []).find((p) => p.id === e.id) || { cents: 0 }).cents : 0;
-  const before = (e.saved || 0) - thisMonth;
+  const before = progressOf(e) - thisMonth;
   if (e.target && e.end) {
     if (monthsBetween(ym, e.end) < 0) return 0;
     return ceil100(Math.max(0, e.target - before) / (monthsBetween(ym, e.end) + 1));
@@ -970,6 +976,12 @@ export function monthPlan(st, ym) {
   const mo = st.months[ym] || {};
   const spendCats = st.cats.filter(isSpendCat);
   const ann = annualPlan(st, ym, Infinity);
+  if (mo.saved) {
+    // virements du mois déjà faits : les cagnottes des dépenses annuelles gardent ce qui a vraiment été viré
+    // (sinon, une fois la cagnotte remplie, sa part du mois disparaîtrait et réapparaîtrait comme « pas attribuée »)
+    ann.parts = (mo.savedParts || []).filter((p) => p.annual && ann.list.some((a) => a.id === p.annual)).map((p) => ({ id: p.annual, cents: p.cents }));
+    ann.total = ann.parts.reduce((t, p) => t + p.cents, 0);
+  }
   const annByCat = {};
   const addAnn = (a, cents) => { if (cents > 0) { const c = annualCat(st, a); annByCat[c] = (annByCat[c] || 0) + cents; } };
   for (const p of ann.parts) addAnn(ann.list.find((a) => a.id === p.id), p.cents);
@@ -1355,15 +1367,24 @@ export function placeHolder(st, key, accId) {
 /** L'app a ajouté (delta > 0) ou retiré de l'argent d'une enveloppe : son livret par défaut suit. */
 export function holderMoved(st, key, delta) {
   const x = holderByKey(st, key);
-  const acc = x && accOf(st, x.h.account);
-  if (!acc || !delta) return;
-  acc.alloc = acc.alloc || {};
-  const before = acc.alloc[key] || 0;
-  const after = Math.max(0, before + delta);
-  if (after) acc.alloc[key] = after; else delete acc.alloc[key];
-  const real = delta > 0 ? delta : after - before;
-  acc.noted = (acc.noted || 0) + real;
-  acc.moved = (acc.moved || 0) + real;
+  if (!x || !delta) return;
+  const move = (acc, d) => {
+    acc.alloc = acc.alloc || {};
+    const before = acc.alloc[key] || 0;
+    const after = Math.max(0, before + d);
+    if (after) acc.alloc[key] = after; else delete acc.alloc[key];
+    const real = after - before;
+    acc.noted = (acc.noted || 0) + real;
+    acc.moved = (acc.moved || 0) + real;
+    return real;
+  };
+  const home = accOf(st, x.h.account);
+  if (delta > 0) { if (home) move(home, delta); return; }
+  // un retrait : d'abord sur son livret habituel, puis sur les autres comptes qui en gardent une partie
+  // (l'argent d'un projet supprimé rangé sur un autre livret, par exemple)
+  let left = -delta;
+  const order = [home, ...(st.accounts || []).filter((a) => a !== home)].filter((a) => a && (a.alloc || {})[key] > 0);
+  for (const acc of order) { if (left <= 0) break; left += move(acc, -left); }
 }
 /**
  * Corriger d'après la banque : de l'argent déjà sur le livret rangé dans une enveloppe (cents > 0),

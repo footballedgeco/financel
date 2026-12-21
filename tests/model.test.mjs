@@ -718,8 +718,8 @@ test('épargne : payer avec l’épargne d’un projet daté ne fait pas remonte
   const op = { id: 'billet', date: '2027-03-02', cents: 25000, sens: 'out' };
   M.payFromEnvelope(e, op, s);
   assert.equal(e.saved, 5000);
-  assert.equal(e.target, 95000); // objectif réduit de ce qui est dépensé pour le projet
-  assert.equal(e.spent, 25000);
+  assert.equal(e.target, 120000); // l'objectif choisi ne change pas
+  assert.equal(e.spent, 25000); // ce qui est dépensé pour le projet compte comme atteint
   assert.equal(M.potMonthly(s, e, '2027-03'), per); // toujours 100 €
   // annulé : tout revient
   M.unpayFromEnvelope(e, op, s);
