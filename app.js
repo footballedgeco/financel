@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.6.1';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -2051,16 +2051,20 @@ S.env = ({ id }) => {
       if (n) { e.name = n.slice(0, 30); await saveState(); render(true); }
     } }, 'Renommer'),
     e.kind === 'invest' ? h('button', { class: 'link', onclick: () => { nav.tab = 'investir'; nav.stack = []; render(); } }, 'Aller dans Investir') : null,
-    e.kind !== 'coussin' ? h('button', { class: 'danger', onclick: async () => {
+    h('button', { class: 'danger', onclick: async () => {
       const freed = M.potMonthly(ST, e, ym);
-      if (!(await ask(`Supprimer « ${e.name} » ?`, [e.saved ? `Les ${euro(e.saved)} déjà mis de côté iront dans le coussin de sécurité.` : null, freed ? `Ses ${euro(freed)} par mois iront où tu le diras.` : null].filter(Boolean).join(' ') || null, [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
-      M.env(ST, 'coussin').saved += e.saved || 0;
-      for (const acc of ST.accounts || []) if (acc.alloc && acc.alloc['env:' + id]) { acc.alloc['env:coussin'] = (acc.alloc['env:coussin'] || 0) + acc.alloc['env:' + id]; delete acc.alloc['env:' + id]; }
-      ST.envelopes = ST.envelopes.filter((x) => x.id !== id);
-      ST.removedEnvelopes = [...new Set([...(ST.removedEnvelopes || []), id])];
+      if (!(await ask(`Supprimer « ${e.name} » ?`, [e.kind === 'coussin' ? 'C’est ton coussin de sécurité : l’argent pour les imprévus. Tu pourras recréer un projet plus tard.' : null, freed ? `Ses ${euro(freed)} par mois iront où tu le diras.` : null].filter(Boolean).join(' ') || null, [{ label: 'Supprimer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]))) return;
+      let to = null;
+      if (e.saved > 0) {
+        const others = ST.envelopes.filter((x) => x.id !== id);
+        to = await ask(`Et les ${euro(e.saved)} déjà mis de côté ?`, 'Ils peuvent rejoindre un autre projet. Sinon, ils ne sont plus comptés dans ton épargne (sur ton livret, ils deviennent de l’argent sans but).',
+          [...others.map((x) => ({ label: `Dans « ${x.name} »`, value: x.id, kind: 'secondary' })), { label: 'Plus dans mon épargne', value: '-', kind: 'secondary' }, { label: 'Annuler', value: null, kind: 'link' }]);
+        if (!to) return;
+      }
+      M.removeEnvelope(ST, id, to && to !== '-' ? to : null);
       await saveState(); back();
       if (freed > 0) redistribute({ dir: 'give', scope: 'default', amount: freed, exclude: ['env:' + id], title: `${euro(freed)} libérés chaque mois`, text: `« ${e.name} » est supprimé. Où mettre ce qu’il recevait chaque mois ? Répartis-le en une ou plusieurs parts.`, apply: (picks) => M.applyMoves(ST, thisMonth(), 'default', 'give', picks), done: 'C’est réparti.' });
-    } }, 'Supprimer') : h('p', { class: 'small' }, 'Le coussin de sécurité ne se supprime pas : c’est la base de ton épargne.'),
+    } }, 'Supprimer ce projet'),
   ];
 };
 // ---------- livrets ----------
@@ -2438,7 +2442,7 @@ S.profilRes = () => {
 S.placements = () => {
   const hs = ST.invest.holdings;
   const last = hs[hs.length - 1];
-  const putIn = M.env(ST, 'invest').saved;
+  const putIn = ST.envelopes.filter((e) => e.kind === 'invest').reduce((t, e) => t + (e.saved || 0), 0);
   return [
     backBar(prevLabel()),
     ...title('Mes placements', 'Note la valeur totale de tes placements quand tu veux (sur l’app de ta banque ou de ton assurance).'),
@@ -3092,7 +3096,7 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
         const v = varDraft();
         if (!name.value.trim() || !v.bills.length) return toast('Indique un nom et au moins une facture, avec ses dates.');
         Object.assign(a, v, { name: name.value.trim(), active: true, cat: billCatSel.value });
-        if (a.saved) { M.env(ST, 'coussin').saved += a.saved; }
+        if (a.saved && M.fallbackEnvelope(ST)) { M.fallbackEnvelope(ST).saved += a.saved; }
         a.saved = 0;
         a.autoFrom = a.autoFrom || thisMonth();
         M.startSmooth(a, thisMonth());
@@ -3122,10 +3126,10 @@ S.annuelEdit = ({ id, name: preset, variable }) => {
       render(true);
     } }, 'Je l’ai payée') : null,
     id ? h('button', { class: 'danger', onclick: async () => {
-      const r = await ask('Je n’ai plus cette dépense', a.saved ? `Les ${euro(a.saved)} de sa cagnotte iront dans ton coussin pour imprévus.` : 'Elle ne sera plus préparée.',
+      const r = await ask('Je n’ai plus cette dépense', a.saved && M.fallbackEnvelope(ST) ? `Les ${euro(a.saved)} de sa cagnotte iront dans « ${M.fallbackEnvelope(ST).name} ».` : 'Elle ne sera plus préparée.',
         [{ label: 'La retirer', value: true, kind: 'danger' }, { label: 'Annuler', value: false, kind: 'link' }]);
       if (!r) return;
-      M.env(ST, 'coussin').saved += a.saved || 0;
+      if (M.fallbackEnvelope(ST)) M.fallbackEnvelope(ST).saved += a.saved || 0;
       ST.annuals = ST.annuals.filter((x) => x.id !== id);
       await saveState(); toast('Retirée.'); back();
     } }, 'Je n’ai plus cette dépense') : null,
