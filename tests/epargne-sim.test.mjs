@@ -190,12 +190,12 @@ function live(seed, months = 24) {
         if (e.end) changeGoal(s, e, ym, () => { e.end = undefined; e.monthly = euros(r, 10, 250); });
         else changeGoal(s, e, ym, () => { e.target = e.target || euros(r, 300, 4000); e.end = M.addMonths(ym, Math.floor(r() * 15)); e.monthly = 0; });
       });
-      else if (t < 0.78 && e && e.kind === 'pot') ev(`supprimé ${e.name}`, () => { // comme l'écran : l'épargne va au coussin
+      else if (t < 0.78 && e) ev(`supprimé ${e.name}`, () => { // comme l'écran : n'importe quel projet, coussin compris
         const freed = M.potMonthly(s, e, ym);
-        const c = M.env(s, 'coussin');
-        c.saved += e.saved || 0;
-        for (const acc of s.accounts) if (acc.alloc && acc.alloc['env:' + e.id]) { acc.alloc['env:coussin'] = (acc.alloc['env:coussin'] || 0) + acc.alloc['env:' + e.id]; delete acc.alloc['env:' + e.id]; }
-        s.envelopes = s.envelopes.filter((x) => x !== e);
+        const others = s.envelopes.filter((x) => x !== e);
+        const to = others.length && r() < 0.7 ? others[Math.floor(r() * others.length)].id : null;
+        if (!to && e.saved) { L.out += e.saved; M.holderMoved(s, 'env:' + e.id, -e.saved); } // sorti de l'épargne : retiré du livret
+        M.removeEnvelope(s, e.id, to);
         giveMoves(s, ym, 'default', freed);
       });
       else if (t < 0.85) ev('nouveau projet', () => { const id = addProject(r, s, ym, 9 + i * 10 + j); const m = M.potMonthly(s, M.env(s, id), ym); if (m) takeMoves(s, ym, 'default', m, ['env:' + id]); });

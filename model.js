@@ -915,6 +915,26 @@ export function goalLate(e, ym) {
 /** Où en est un projet : ce qui est de côté, plus (projet daté) ce qui a déjà été dépensé pour lui. */
 export const progressOf = (e) => (e.saved || 0) + (isGoal(e) ? e.spent || 0 : 0);
 export const env = (st, id) => st.envelopes.find((e) => e.id === id);
+/**
+ * Supprime un projet d'épargne, quel qu'il soit (coussin compris). Son argent déjà mis de côté va dans le projet
+ * toId (avec sa place sur les livrets), ou, sans toId, sort de l'épargne : sur un livret il redevient « sans but ».
+ */
+export function removeEnvelope(st, id, toId = null) {
+  const e = env(st, id);
+  if (!e) return;
+  const to = toId && toId !== id ? env(st, toId) : null;
+  if (to) to.saved = (to.saved || 0) + (e.saved || 0);
+  for (const acc of st.accounts || []) {
+    const k = 'env:' + id;
+    if (!acc.alloc || !acc.alloc[k]) continue;
+    if (to) acc.alloc['env:' + to.id] = (acc.alloc['env:' + to.id] || 0) + acc.alloc[k];
+    delete acc.alloc[k];
+  }
+  st.envelopes = st.envelopes.filter((x) => x.id !== id);
+  st.removedEnvelopes = [...new Set([...(st.removedEnvelopes || []), id])];
+}
+/** Le projet qui reçoit l'argent qui n'a plus de place (coussin, sinon le premier projet). */
+export const fallbackEnvelope = (st) => env(st, 'coussin') || st.envelopes[0] || null;
 export function cushionTarget(st) {
   const oblig = st.cats.filter((c) => c.fam === 'oblig').reduce((s, c) => s + (c.quota || 0), 0);
   return Math.max(3 * oblig, 100000); // au moins 1 000 €
@@ -1027,7 +1047,7 @@ export function savingsPlan(st, ops, ym) {
   const out = parts.filter((p) => p.cents > 0);
   const c = env(st, 'coussin');
   const cTarget = c ? c.target || cushionTarget(st) : 0;
-  return { parts: out, total: out.reduce((s, x) => s + x.cents, 0), annual: plan.annual, cushionTarget: cTarget, cushionPct: c && cTarget ? Math.min(100, Math.round((c.saved / cTarget) * 100)) : 0 };
+  return { parts: out, total: out.reduce((s, x) => s + x.cents, 0), annual: plan.annual, cushionTarget: cTarget, cushionPct: !c ? 100 : cTarget ? Math.min(100, Math.round((c.saved / cTarget) * 100)) : 0 };
 }
 
 /** L'enveloppe doit-elle rester disponible, ou peut-elle être investie ? */
@@ -1063,7 +1083,7 @@ export function coach(st, ops, ym) {
   const pct = plan.cushionPct;
   const tips = [];
   if (!st.profile.salary) tips.push('Indique ton salaire dans Réglages : le coach a besoin de savoir ce qui rentre chaque mois.');
-  if (pct < 100) {
+  if (c && pct < 100) {
     const per = (plan.parts.find((p) => p.id === 'coussin') || {}).cents || 0;
     const left = Math.max(0, plan.cushionTarget - c.saved);
     const months = per > 0 ? Math.ceil(left / per) : null;

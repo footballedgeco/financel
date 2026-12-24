@@ -889,3 +889,31 @@ test('livret : une enveloppe créée sur le livret, avec de l’argent déjà de
   assert.equal(M.env(s, 'e-vac').saved, 35000);
   assert.equal(M.accountView(s, acc).status, 'ok');
 });
+
+test('suppression : tout projet se supprime, coussin et Investissement compris, et l’appli tient sans eux', () => {
+  const s = st0();
+  const acc = { id: 'ld', name: 'LDDS', kind: 'livret', alloc: {}, noted: 0 };
+  s.accounts = [acc];
+  const inv = M.env(s, 'invest'); inv.name = 'Investissement PEA'; inv.monthly = 5000;
+  M.placeHolder(s, 'env:invest', 'ld'); M.allocate(s, acc, 'env:invest', 30000);
+  const vac = M.env(s, 'voyage');
+  M.removeEnvelope(s, 'invest', 'voyage');
+  assert.equal(M.env(s, 'invest'), undefined);
+  assert.equal(vac.saved, 30000);
+  assert.equal(acc.alloc['env:voyage'], 30000);
+  assert.ok(s.removedEnvelopes.includes('invest'));
+  // le coussin aussi, son argent sort de l'épargne
+  M.env(s, 'coussin').saved = 10000;
+  M.removeEnvelope(s, 'coussin', null);
+  assert.equal(M.env(s, 'coussin'), undefined);
+  for (const ym of ['2026-12', '2027-01', '2027-06']) {
+    M.monthPlan(s, ym); M.moneyTree(s, [], ym);
+    const sp = M.savingsPlan(s, [], ym);
+    assert.equal(sp.cushionPct, 100);
+    assert.ok(Array.isArray(M.coach(s, [], ym)));
+  }
+  assert.equal(M.fallbackEnvelope(s).id, s.envelopes[0].id);
+  // supprimés, ils ne reviennent pas à la réouverture
+  const back = M.migrateState ? (() => { const c = JSON.parse(JSON.stringify(s)); M.migrateState(c, []); return c; })() : null;
+  if (back) { assert.equal(M.env(back, 'coussin'), undefined); assert.equal(M.env(back, 'invest'), undefined); }
+});
