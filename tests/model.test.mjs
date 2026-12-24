@@ -864,3 +864,28 @@ test('épargne : projet qui finit ce mois-ci demande tout ce qui manque, une seu
   assert.equal(M.potMonthly(s, e, '2027-01'), 0);
   assert.equal(M.goalLate(e, '2027-01'), 0); // atteint
 });
+
+test('livret : une enveloppe créée sur le livret, avec de l’argent déjà dessus, ne demande rien chaque mois', () => {
+  const s = st0();
+  const acc = { id: 'ld', name: 'LDDS', kind: 'livret', alloc: {}, noted: 0 };
+  s.accounts = [acc];
+  const before = M.monthPlan(s, '2026-12');
+  const e = { id: 'e-cad', kind: 'pot', name: 'Cadeau de Noël', saved: 0, monthly: 0 };
+  s.envelopes.push(e);
+  M.placeHolder(s, 'env:e-cad', 'ld');
+  M.allocate(s, acc, 'env:e-cad', 15000);
+  M.noteBalance(s, acc, 50000, '2026-12-24');
+  M.adjustInAccount(s, acc, 'env:e-cad', 0);
+  assert.equal(e.saved, 15000);
+  assert.equal(M.potMonthly(s, e, '2026-12'), 0);
+  const after = M.monthPlan(s, '2026-12');
+  assert.equal(after.savings, before.savings);
+  assert.equal(after.free, before.free);
+  // les 350 € sans but rangés dans une deuxième enveloppe
+  const v0 = M.accountView(s, acc);
+  assert.equal(v0.gap, 35000);
+  s.envelopes.push({ id: 'e-vac', kind: 'pot', name: 'Vacances', saved: 0, monthly: 0 });
+  M.adjustInAccount(s, acc, 'env:e-vac', v0.gap);
+  assert.equal(M.env(s, 'e-vac').saved, 35000);
+  assert.equal(M.accountView(s, acc).status, 'ok');
+});

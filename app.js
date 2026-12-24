@@ -4,7 +4,7 @@ import * as M from './model.js';
 import * as C from './content.js';
 import { parseFile, newEntries, parseAmount } from './parse.js';
 
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.6.0';
 const AUTO_LOCK_MS = 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -1883,7 +1883,7 @@ function projectCard(e, ym) {
   const monthly = M.potMonthly(ST, e, ym);
   const pct = target ? (M.progressOf(e) / target) * 100 : 0;
   const late = M.goalLate(e, ym);
-  const sub = late ? `Date passée : il manque ${euro(late)}` : target && M.progressOf(e) >= target && e.kind !== 'coussin' ? 'Objectif atteint 🎉' : e.end ? `${euro(monthly)} par mois · jusqu’en ${M.monthName(e.end, true)}` : monthly ? `${euro(monthly)} par mois` : target ? 'Pas de date : fixe-en une pour le lisser' : 'Touche pour fixer un objectif';
+  const sub = late ? `Date passée : il manque ${euro(late)}` : target && M.progressOf(e) >= target && e.kind !== 'coussin' ? 'Objectif atteint 🎉' : e.end ? `${euro(monthly)} par mois · jusqu’en ${M.monthName(e.end, true)}` : monthly ? `${euro(monthly)} par mois` : target ? 'Pas de date : fixe-en une pour le lisser' : 'Rien chaque mois pour l’instant';
   return h('button', { class: 'card proj', onclick: () => go('env', { id: e.id }) },
     target ? ring(pct) : h('span', { class: 'ring empty' }, icon('epargne', 24)),
     h('span', { class: 'proj-txt' },
@@ -2036,7 +2036,7 @@ S.env = ({ id }) => {
       late ? h('section', { class: 'todo' }, h('p', { class: 't' }, `La date (${M.monthName(e.end, true)}) est passée : il manque ${euro(late)} pour l’objectif.`),
         h('p', null, 'Rien n’est plus mis de côté pour ce projet. Choisis une nouvelle date, passe en montant par mois, ou baisse l’objectif.'),
         h('div', { class: 'row' }, h('button', { class: 'strong inline', onclick: () => askEnd(e) }, 'Nouvelle date'))) : null,
-      !late && target && M.progressOf(e) >= target && e.kind !== 'coussin' ? h('p', { class: 'msg ok' }, `Objectif atteint 🎉${e.saved ? ` ${euro(e.saved)} de côté.` : ''}`) : h('p', { class: 'msg ' + (monthly ? 'ok' : '') }, goalMode && target ? (monthly ? `${euro(monthly)} par mois pendant ${plural(M.monthsBetween(ym, e.end) + 1, 'mois', 'mois')} : c’est ce qui apparaît dans l’arbre, branche Épargne.` : 'Objectif atteint 🎉') : monthly ? `${euro(monthly)} par mois, dans l’arbre.` : 'Choisis un montant par mois, ou un objectif et une date.')),
+      !late && target && M.progressOf(e) >= target && e.kind !== 'coussin' ? h('p', { class: 'msg ok' }, `Objectif atteint 🎉${e.saved ? ` ${euro(e.saved)} de côté.` : ''}`) : h('p', { class: 'msg ' + (monthly ? 'ok' : '') }, goalMode && target ? (monthly ? `${euro(monthly)} par mois pendant ${plural(M.monthsBetween(ym, e.end) + 1, 'mois', 'mois')} : c’est ce qui apparaît dans l’arbre, branche Épargne.` : 'Objectif atteint 🎉') : monthly ? `${euro(monthly)} par mois, dans l’arbre.` : 'Rien chaque mois pour l’instant. Ajoute un montant par mois, ou mets-y de l’argent quand tu veux avec « J’ai ajouté ».')),
     !mo.saved ? h('section', { class: 'card' },
       h('h3', null, 'Ce mois-ci'),
       h('ul', { class: 'list' }, item('Mettre plus (ou moins) ce mois-ci', thisPart !== monthly ? `au lieu de ${euro(monthly)} prévus` : 'sans changer le montant habituel', euro(thisPart), async () => {
@@ -2103,6 +2103,36 @@ async function allocTo(key) {
   if (acc) await editAlloc(acc, key);
 }
 /** Combien de cette enveloppe est sur ce livret : montant libre. */
+/**
+ * Une nouvelle enveloppe directement depuis un livret : un nom, et (facultatif) le montant qui est déjà dessus
+ * pour elle. Elle apparaît dans Épargne, sans rien demander chaque mois.
+ */
+async function newEnvelopeOn(acc, preset = null) {
+  const name = h('input', { id: 'nen', maxlength: '30', placeholder: 'Vacances, cadeau de Noël, déménagement…', autocomplete: 'off' });
+  const amt = amountInput('nea', preset || 0);
+  const r = await new Promise((resolve) => {
+    sheet([h('h2', null, `Nouvelle enveloppe sur ${acc.name}`),
+      h('p', null, 'Donne-lui un nom. Elle apparaîtra dans Épargne, sans montant à mettre chaque mois : tu pourras en ajouter un plus tard si tu veux.'),
+      h('label', null, 'Pour quoi ?', name),
+      preset ? h('p', { class: 'small' }, `Les ${euro(preset)} sans but de ce livret iront dedans.`) : h('label', null, 'Montant déjà sur ce livret pour elle (€, facultatif)', amt),
+      h('button', { onclick: () => closeOverlay({ n: name.value.trim(), c: preset || readAmount('nea') || 0 }) }, 'Créer'),
+      h('button', { class: 'link', onclick: () => closeOverlay(null) }, 'Annuler')]);
+    overlayResolve = resolve;
+    setTimeout(() => name.focus(), 50);
+  });
+  if (!r) return null;
+  if (!r.n) { toast('Donne un nom à l’enveloppe.'); return null; }
+  if (ST.envelopes.some((x) => x.name.toLowerCase() === r.n.toLowerCase())) { toast(`« ${r.n} » existe déjà : choisis-la dans la liste.`); return null; }
+  const e = { id: 'e-' + uid().slice(0, 8), kind: 'pot', name: cap(r.n), saved: 0, monthly: 0 };
+  ST.envelopes.push(e);
+  const key = 'env:' + e.id;
+  if (acc.kind !== 'courant') M.placeHolder(ST, key, acc.id);
+  if (r.c > 0) { if (preset) M.adjustInAccount(ST, acc, key, r.c); else M.allocate(ST, acc, key, r.c); }
+  await saveState();
+  toast(`Enveloppe « ${e.name} » créée${r.c ? ` avec ${euro(r.c)}` : ''}. Elle est aussi dans Épargne.`);
+  render(true);
+  return e;
+}
 async function editAlloc(acc, key) {
   const x = M.holderByKey(ST, key);
   if (!x) return;
@@ -2131,7 +2161,7 @@ S.livret = ({ id }) => {
   const pct = (c) => `${Math.round((c / Math.max(1, v.balance)) * 100)} %`;
   const dd = (d) => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
   const choices = M.holders(ST).filter((x) => x.env || (x.h.saved || 0) > 0);
-  const pickHolder = (title, text, list) => ask(title, text, [...list.map((x) => ({ label: `${x.label} · ${euro(x.h.saved || 0)}`, value: x.key, kind: 'secondary' })), { label: 'Annuler', value: null, kind: 'link' }]);
+  const pickHolder = (title, text, list) => ask(title, text, [...list.map((x) => ({ label: `${x.label} · ${euro(x.h.saved || 0)}`, value: x.key, kind: 'secondary' })), { label: '+ Nouvelle enveloppe', value: '+', kind: 'link' }, { label: 'Annuler', value: null, kind: 'link' }]);
   return [
     backBar(prevLabel()),
     ...title(acc.name, cc ? 'Ton compte de tous les jours : l’argent du mois (obligatoire et loisirs), et l’épargne que tu y laisses.' : 'À quoi sert chaque euro de ce livret. Tu choisis librement combien de chaque enveloppe est dessus.'),
@@ -2147,9 +2177,11 @@ S.livret = ({ id }) => {
         v.gap > 0 ? item(h('span', { class: 'row', style: 'gap:10px;justify-content:flex-start' }, h('span', { class: 'sw', style: 'background:var(--line)' }), 'Sans but pour l’instant'), pct(v.gap), euro(v.gap)) : null)
         : h('p', { class: 'small' }, 'Aucune enveloppe sur ce compte pour l’instant.'),
       h('button', { class: 'link', onclick: async () => {
-        const r = await pickHolder('Attribuer un montant', 'Choisis l’enveloppe, puis le montant qui est sur ce compte : librement, même si elle en demande plus.', choices);
+        const r = await pickHolder('Attribuer un montant', 'Choisis l’enveloppe, puis le montant qui est sur ce compte : librement, même si elle en demande plus. Ou crée une nouvelle enveloppe.', choices);
+        if (r === '+') return newEnvelopeOn(acc);
         if (r) await editAlloc(acc, r);
-      } }, '+ Attribuer un montant d’une enveloppe')),
+      } }, '+ Attribuer un montant d’une enveloppe'),
+      h('button', { class: 'link', onclick: () => newEnvelopeOn(acc) }, '+ Nouvelle enveloppe sur ce livret')),
     h('section', { class: 'card recon ' + v.status },
       h('h3', null, v.status === 'ok' ? 'Tout colle avec ta banque' : v.status === 'libre' ? (cc ? 'Plus d’argent que prévu' : 'De l’argent sans but') : (cc ? 'Moins d’argent que prévu' : 'Il manque de l’argent')),
       h('div', { class: 'recgrid' },
@@ -2161,6 +2193,7 @@ S.livret = ({ id }) => {
           cc ? h('button', { class: 'secondary', onclick: () => go('ajout', { sens: 'in' }) }, 'Ajouter une entrée d’argent') : null,
           h('button', { onclick: async () => {
             const r = await pickHolder(`Ranger ${euro(v.gap)}`, 'Dans quelle enveloppe ? Elle augmente, le solde ne bouge pas.', choices.filter((x) => x.env));
+            if (r === '+') return newEnvelopeOn(acc, v.gap);
             if (!r) return;
             M.adjustInAccount(ST, acc, r, v.gap); await saveState(); toast(`Rangé dans « ${holderName(r)} ».`); render(true);
           } }, `Ranger les ${euro(v.gap)} dans une enveloppe`)]
@@ -2212,13 +2245,13 @@ S.livretNew = ({ with: preKey } = {}) => {
   ];
 };
 S.potNew = () => S.projetNew();
-S.projetNew = ({ mode = 'goal' } = {}) => {
-  const fixed = mode === 'fixed';
+S.projetNew = ({ mode = 'fixed' } = {}) => {
+  const fixed = mode !== 'goal';
   const name = h('input', { id: 'pn', placeholder: 'Voyage, permis, voiture, imprévus…', maxlength: '30', autocomplete: 'off' });
   const date = h('input', { id: 'pd', type: 'month', min: thisMonth(), value: M.addMonths(thisMonth(), 11) });
   const hint = h('p', { class: 'msg ok' });
   const upd = () => {
-    if (fixed) { const m = readAmount('pm'); hint.textContent = m ? `${euro(m)} mis de côté chaque mois, sans date de fin. Tu peux le changer quand tu veux.` : 'Indique combien mettre de côté chaque mois.'; return; }
+    if (fixed) { const m = readAmount('pm'); hint.textContent = m ? `${euro(m)} mis de côté chaque mois, sans date de fin. Tu peux le changer quand tu veux.` : 'Rien chaque mois pour l’instant : le projet est créé, tu y mettras de l’argent quand tu voudras.'; return; }
     const c = readAmount('pt'), d = date.value;
     hint.textContent = c && d ? `Soit ${euro(M.potMonthly(ST, { target: c, end: d, saved: 0 }, thisMonth()))} par mois pendant ${plural(M.monthsBetween(thisMonth(), d) + 1, 'mois', 'mois')}. C’est ce montant qui apparaîtra dans l’arbre, branche Épargne.` : 'Indique le montant et la date : l’app calcule le montant par mois.';
   };
@@ -2229,12 +2262,12 @@ S.projetNew = ({ mode = 'goal' } = {}) => {
   const keepName = () => { const v = name.value; replace('projetNew', { mode: fixed ? 'goal' : 'fixed' }); setTimeout(() => { const n = document.getElementById('pn'); if (n) n.value = v; }, 0); };
   return [
     backBar(prevLabel()),
-    ...title('Nouveau projet d’épargne', fixed ? 'Un montant fixe chaque mois, sans date butoir.' : 'Un montant à atteindre et une date : l’app calcule combien mettre de côté chaque mois.'),
+    ...title('Nouveau projet d’épargne', fixed ? 'Un nom, et si tu veux un montant chaque mois, sans date butoir. Tu peux aussi ne rien y mettre pour l’instant.' : 'Un montant à atteindre et une date : l’app calcule combien mettre de côté chaque mois.'),
     h('label', null, 'Pour quoi ?', name),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Façon de mettre de côté' },
       h('button', { class: !fixed ? 'on' : '', 'aria-pressed': String(!fixed), onclick: () => fixed && keepName() }, 'Objectif + date'),
       h('button', { class: fixed ? 'on' : '', 'aria-pressed': String(fixed), onclick: () => !fixed && keepName() }, 'Montant par mois')),
-    fixed ? h('label', null, 'Combien chaque mois ? (€)', per) : null,
+    fixed ? h('label', null, 'Combien chaque mois ? (€, facultatif)', per) : null,
     fixed ? null : h('label', null, 'Montant visé (€)', tgt),
     fixed ? null : h('label', null, 'Pour quand ?', date),
     hint,
@@ -2242,9 +2275,8 @@ S.projetNew = ({ mode = 'goal' } = {}) => {
       const nm = name.value.trim();
       const e = { id: 'e-' + uid().slice(0, 8), kind: 'pot', name: cap(nm), saved: 0 };
       if (fixed) {
-        const m = readAmount('pm');
-        if (!nm || !m) return toast('Indique un nom et un montant par mois.');
-        e.monthly = m;
+        if (!nm) return toast('Donne un nom au projet.');
+        e.monthly = readAmount('pm') || 0;
       } else {
         const c = readAmount('pt');
         if (!nm || !c || !date.value) return toast('Indique un nom, un montant et une date.');
